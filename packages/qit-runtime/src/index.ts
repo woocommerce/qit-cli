@@ -28,7 +28,7 @@ export const qit = {
   hasAction,
   package: loadPackage,
   waitFor,
-  version: '0.1.5',
+  version: '0.1.6',
 };
 
 export default qit;
