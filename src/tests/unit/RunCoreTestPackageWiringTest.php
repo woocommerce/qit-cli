@@ -98,7 +98,7 @@ class RunCoreTestPackageWiringTest extends QITTestCase {
 			putenv( 'QIT_SELF_TEST' );
 		}
 
-		$report = new \ReflectionMethod( RunE2ECommand::class, 'with_test_package_selection' );
+		$report = new \ReflectionMethod( RunE2ECommand::class, 'with_run_details' );
 		if ( PHP_VERSION_ID < 80100 ) {
 			$report->setAccessible( true );
 		}

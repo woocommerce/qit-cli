@@ -2,7 +2,10 @@
 
 namespace QIT_CLI\PreCommand\Download;
 
+use QIT_CLI\App;
+use QIT_CLI\Exceptions\NetworkErrorException;
 use QIT_CLI\RequestBuilder;
+use QIT_CLI\RunOutcome;
 use QIT_CLI\Zipper;
 use QIT_CLI\Cache;
 use QIT_CLI\PreCommand\Configuration\Parser\TestPackageManifestParser;
@@ -504,18 +507,27 @@ class TestPackageDownloader {
 			return $cached['data'] ?? $cached; // Support both old and new cache format
 		}
 
-		$response = ( new RequestBuilder( get_manager_url() . '/wp-json/cd/v2/cli/test-package-download-urls' ) )
-			->with_method( 'POST' )
-			->with_post_body( [
-				'package_ids' => array_values( $references ),
-			] )
-			->request();
+		$outcome = App::make( RunOutcome::class );
+
+		try {
+			$response = ( new RequestBuilder( get_manager_url() . '/wp-json/cd/v2/cli/test-package-download-urls' ) )
+				->with_method( 'POST' )
+				->with_post_body( [
+					'package_ids' => array_values( $references ),
+				] )
+				->request();
+		} catch ( NetworkErrorException $e ) {
+			$outcome->note_network_failure( $e->getMessage(), $e->get_http_status(), true );
+
+			throw $e;
+		}
 
 		$data = json_decode( $response, true );
 
 		// Check for rate limiting or other errors
 		if ( isset( $data['error'] ) ) {
 			// This is an error response from the API
+			$outcome->note_network_failure( (string) $data['error'], null, true );
 			throw new \RuntimeException( $data['error'] );
 		}
 

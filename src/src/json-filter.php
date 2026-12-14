@@ -9,12 +9,22 @@ if ( ! stream_filter_register( 'qit_json', \QIT_JSON_Filter::class ) ) {
  * Stream filter that only passes valid JSON, collecting non-JSON for error reporting.
  */
 class QIT_JSON_Filter extends \php_user_filter {
+	/** The filter parameter for a stream that one command uses to read the output of another. */
+	public const INTERNAL = [ 'internal' => true ];
+
 	/** @var string */
 	private static $non_json_buffer = '';
 	/** @var bool */
 	private static $has_json_output = false;
 	/** @var bool */
+	private static $has_internal_json = false;
+	/** @var bool */
 	private static $initialized = false;
+
+	/** JSON was written past the filter, so there is nothing left to report. */
+	public static function mark_json_output(): void {
+		self::$has_json_output = true;
+	}
 
 	public function onCreate(): bool {
 		if ( ! self::$initialized ) {
@@ -31,7 +41,14 @@ class QIT_JSON_Filter extends \php_user_filter {
 				// Data is valid JSON, pass it on.
 				$consumed += $bucket->datalen;
 				stream_bucket_append( $out, $bucket );
-				self::$has_json_output = true;
+
+				if ( $this->params === self::INTERNAL ) {
+					// The caller reads this JSON. It is not the result of the command, and what came before it is settled.
+					self::$non_json_buffer   = '';
+					self::$has_internal_json = true;
+				} else {
+					self::$has_json_output = true;
+				}
 			} else {
 				// Not JSON - buffer it
 				self::$non_json_buffer .= $bucket->data;
@@ -52,17 +69,21 @@ class QIT_JSON_Filter extends \php_user_filter {
 	public static function handle_shutdown(): void {
 		// Only output error JSON if:
 		// 1. We have buffered non-JSON content AND
-		// 2. We haven't seen any valid JSON output (indicating a complete failure)
-		if ( ! empty( trim( self::$non_json_buffer ) ) && ! self::$has_json_output ) {
+		// 2. We haven't seen any valid JSON output (indicating a complete failure) AND
+		// 3. The command did not get past starting an environment, or its test run failed after that.
+		// Not every command that starts an environment has a JSON result of its own.
+		$outcome = \QIT_CLI\App::make( \QIT_CLI\RunOutcome::class );
+		if ( ! empty( trim( self::$non_json_buffer ) ) && ! self::$has_json_output && ( ! self::$has_internal_json || $outcome->has_failed() ) ) {
 			// No JSON output but have non-JSON - this is likely an error
-			echo json_encode( [
+			echo json_encode( $outcome->add_to( [
 				'error'  => 'Command failed with non-JSON output',
 				'output' => trim( self::$non_json_buffer ),
-			] ) . "\n";
+			] ) ) . "\n";
 		}
 
 		// Reset for next use
-		self::$non_json_buffer = '';
-		self::$has_json_output = false;
+		self::$non_json_buffer   = '';
+		self::$has_json_output   = false;
+		self::$has_internal_json = false;
 	}
 }

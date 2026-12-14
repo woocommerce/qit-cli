@@ -8,6 +8,7 @@ use QIT_CLI\Commands\WooExtensionsCommand;
 use QIT_CLI\Config;
 use QIT_CLI\ManagerBackend;
 use QIT_CLI\ManagerSync;
+use QIT_CLI\RunOutcome;
 use Symfony\Component\Console\Command\Command;
 use Symfony\Component\Console\Tester\ApplicationTester;
 
@@ -26,6 +27,7 @@ abstract class QITTestCase extends TestCase {
 		App::make( \QIT_CLI\Cache::class )->set( 'manager_secret', 'test-secret', -1 );
 		App::make( ManagerSync::class )->maybe_sync( true );
 		App::offsetUnset( 'QIT_ACTIVATION_TEST' );
+		App::make( RunOutcome::class )->stop();
 	}
 
 	protected function make_application_tester( ?callable $callback = null ): ApplicationTester {

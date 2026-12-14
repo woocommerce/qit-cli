@@ -213,6 +213,10 @@ class RequestBuilder {
 				throw new \LogicException( 'No mock found for ' . $this->url );
 			}
 
+			if ( $mocked instanceof \Throwable ) {
+				throw $mocked;
+			}
+
 			// Convert error strings to exceptions
 			if ( is_string( $mocked ) && strpos( $mocked, 'exception: ' ) === 0 ) {
 				$error_message = substr( $mocked, strlen( 'exception: ' ) );
@@ -371,6 +375,7 @@ class RequestBuilder {
 
 		$result     = curl_exec( $curl );
 		$curl_error = curl_error( $curl );
+		$curl_errno = curl_errno( $curl );
 
 		// Extract header size and separate headers from body.
 		$header_size = curl_getinfo( $curl, CURLINFO_HEADER_SIZE );
@@ -417,14 +422,18 @@ class RequestBuilder {
 				}
 			}
 
+			App::make( RunOutcome::class )->note_network_failure( $error_message, $response_status_code );
+
 			if ( App::make( OutputInterface::class )->isVerbose() ) {
-				throw new NetworkErrorException(
+				throw NetworkErrorException::from_response(
 					sprintf( '%s (Status code: %s, Expected: %s, Request URL: %s)',
 						$error_message,
 						$response_status_code,
 						implode( ', ', $this->expected_status_codes ),
 						$this->url
 					),
+					$response_status_code,
+					$curl_errno,
 					$response_status_code
 				);
 			} else {
@@ -438,7 +447,7 @@ class RequestBuilder {
 				) {
 					return $body;
 				}
-				throw new NetworkErrorException( $error_message );
+				throw NetworkErrorException::from_response( $error_message, $response_status_code, $curl_errno );
 			}
 		}
 
@@ -471,6 +480,7 @@ class RequestBuilder {
 		// In the same directory, so that moving it to $file_path is atomic.
 		$partial_file = self::make_temporary_path( $file_path, 'part' );
 		$retries      = 0;
+		$response     = null;
 
 		try {
 			while ( true ) {
@@ -506,6 +516,10 @@ class RequestBuilder {
 			if ( ! @rename( $partial_file, $file_path ) ) { // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
 				throw new \RuntimeException( 'Could not move the downloaded file to: ' . $file_path );
 			}
+		} catch ( \RuntimeException $e ) {
+			App::make( RunOutcome::class )->note_network_failure( $e->getMessage(), $response['status'] ?? null, true );
+
+			throw $e;
 		} finally {
 			self::delete_download_file( $partial_file );
 		}

@@ -27,6 +27,7 @@ use QIT_CLI\PreCommand\Objects\Extension;
 use QIT_CLI\PreCommand\Objects\TestPackageManifest;
 use QIT_CLI\QITInput;
 use QIT_CLI\RequestBuilder;
+use QIT_CLI\RunOutcome;
 use QIT_CLI\TestPackageSelection;
 use QIT_CLI\WooExtensionsList;
 use Symfony\Component\Console\Command\Command;
@@ -52,6 +53,9 @@ class RunE2ECommand extends QITCommand {
 
 	/** @var TestPackageSelection|null Set by the commands that choose a test package for the WooCommerce version. */
 	protected ?TestPackageSelection $test_package_selection = null;
+
+	/** @var bool */
+	private bool $run_info_saved = false;
 
 	/** @var array<string, string> The WooCommerce version read from each environment, once it was needed. */
 	private array $installed_woocommerce_versions = [];
@@ -177,6 +181,42 @@ class RunE2ECommand extends QITCommand {
 	}
 
 	/**
+	 * Make sure that nobody reads an older run in last-run.json as this one, however this one ends.
+	 *
+	 * @param InputInterface  $input
+	 * @param OutputInterface $output
+	 */
+	public function execute( InputInterface $input, OutputInterface $output ): int {
+		$this->run_info_saved = false;
+		$outcome              = App::make( RunOutcome::class );
+		$outcome->begin( $input->hasOption( 'extension_set' ) && ! empty( $input->getOption( 'extension_set' ) ) );
+
+		if ( ! $outcome->is_remote() ) {
+			// QIT's own runners and test groups create the test run first, and have this command fill it in.
+			if ( getenv( 'QIT_TEST_RUN_ID' ) ) {
+				$outcome->accept( getenv( 'QIT_TEST_RUN_ID' ) );
+			}
+
+			$last_run_file = Config::get_qit_dir() . '/last-run.json';
+			if ( file_exists( $last_run_file ) ) {
+				unlink( $last_run_file );
+			}
+		}
+
+		try {
+			return parent::execute( $input, $output );
+		} finally {
+			if ( ! $this->is_run_info_saved() && $outcome->has_failed() && ! $outcome->is_remote() ) {
+				$this->write_run_info( $outcome->add_to( [
+					'run_id'    => uniqid( 'run-', true ),
+					'timestamp' => gmdate( 'c' ),
+					'status'    => 'failed',
+				] ) );
+			}
+		}
+	}
+
+	/**
 	 * Execute the command.
 	 *
 	 * @param QITInput        $input
@@ -185,6 +225,8 @@ class RunE2ECommand extends QITCommand {
 	 * @return int
 	 */
 	protected function doExecute( QITInput $input, OutputInterface $output ): int {
+		$outcome = App::make( RunOutcome::class );
+		$this->report_test_package_selection( '' );
 
 		/* ─ Platform guard ─ */
 		if ( is_windows() ) {
@@ -355,11 +397,16 @@ class RunE2ECommand extends QITCommand {
 		$env_up_options['--json'] = true;
 
 		// Run env:up and get the environment info
+		$outcome->enter( RunOutcome::STAGE_ENVIRONMENT );
+
 		try {
 			/** @var E2EEnvInfo $env_info */
 			$env_info = $this->environment_runner->run_environment( $env_up_options );
 			App::singleton( EnvInfo::class, $env_info );
+			$outcome->set_versions( $env_info->wordpress_version, $env_info->woocommerce_version, $env_info->php_version );
+			$this->report_test_package_selection( $env_info->woocommerce_version );
 		} catch ( \Exception $e ) {
+			$outcome->fail( $e );
 			$output->writeln( sprintf( '<error>%s</error>', $e->getMessage() ) );
 			return Command::FAILURE;
 		} finally {
@@ -507,6 +554,7 @@ class RunE2ECommand extends QITCommand {
 		$this->e2e_environment->init( $env_info );
 
 		// Notify test started
+		$outcome->enter( RunOutcome::STAGE_SUBMISSION );
 		$test_run_id = null;
 		if ( isset( $env_info->sut['slug'] ) ) {
 			$woo_extension_id    = $this->woo_extensions_list->get_woo_extension_id_by_slug( $env_info->sut['slug'] );
@@ -568,8 +616,16 @@ class RunE2ECommand extends QITCommand {
 		$passthrough_targets = $input->getOption( 'passthrough_target' ) ?? [];
 
 		// Run tests with test packages
+		$outcome->enter( RunOutcome::STAGE_TESTS );
 		$io = new SymfonyStyle( $input, $output );
 		[ $exit_status, $orchestrator_from_run, $artifacts_dir ] = $this->runTestPackages( $env_info, $test_packages, $io, $passthrough_args, $parsed_env_vars, $passthrough_targets );
+
+		// It returns 3 if it could not restore the site between packages, and no directory if nothing ran.
+		if ( $exit_status === 3 || ( $exit_status !== Command::SUCCESS && $artifacts_dir === '' ) ) {
+			$outcome->fail();
+		}
+
+		$outcome->enter( RunOutcome::STAGE_RESULT );
 
 		// Notify test finished
 		if ( isset( $env_info->sut['slug'] ) ) {
@@ -681,6 +737,11 @@ class RunE2ECommand extends QITCommand {
 			}
 		}
 
+		$outcome->set_report_available( ! empty( $report_url ) );
+		if ( $exit_status !== Command::SUCCESS && $exit_status !== self::WARNING ) {
+			$outcome->tests_failed();
+		}
+
 		// Show orchestrator summary (always available from runTestPackages)
 		$orchestrator = $orchestrator_from_run;
 
@@ -745,6 +806,13 @@ class RunE2ECommand extends QITCommand {
 		return $exit_status;
 	}
 
+	/** Report the selection even if the run stops before it has a result. */
+	private function report_test_package_selection( string $installed ): void {
+		if ( $this->test_package_selection !== null ) {
+			App::make( RunOutcome::class )->set_detail( 'test_package_selection', $this->test_package_selection->to_array( $installed ) );
+		}
+	}
+
 	/**
 	 * Write the result of a finished run for `--json`.
 	 *
@@ -771,10 +839,10 @@ class RunE2ECommand extends QITCommand {
 				if ( is_array( $data ) ) {
 					$this->decode_json_fields( $data );
 				}
-				$output->write( json_encode( $this->with_test_package_selection( $data, $env_info ), JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES ) );
+				$output->write( json_encode( $this->with_run_details( $data, $env_info ), JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES ) );
 			} catch ( \Exception $e ) {
 				// If we can't fetch from Manager, output minimal info
-				$output->write( json_encode( $this->with_test_package_selection( [
+				$output->write( json_encode( $this->with_run_details( [
 					'test_run_id' => $test_run_id,
 					'status'      => $exit_status === Command::SUCCESS ? 'success' : 'failed',
 					'error'       => 'Could not fetch full test report from Manager',
@@ -782,7 +850,7 @@ class RunE2ECommand extends QITCommand {
 			}
 		} else {
 			// No test_run_id available (no SUT), output minimal info
-			$output->write( json_encode( $this->with_test_package_selection( [
+			$output->write( json_encode( $this->with_run_details( [
 				'status'  => $exit_status === Command::SUCCESS ? 'success' : 'failed',
 				'message' => 'No test run ID available (test run without SUT)',
 			], $env_info ) ) );
@@ -790,19 +858,19 @@ class RunE2ECommand extends QITCommand {
 	}
 
 	/**
-	 * Add which test package covered the WooCommerce version, for the commands that choose one.
+	 * Add the outcome, and which test package covered the WooCommerce version for the commands that choose one.
 	 *
 	 * @param mixed      $result   The result to report. Anything but an array is returned as it is.
 	 * @param E2EEnvInfo $env_info The environment the run used.
 	 *
 	 * @return mixed
 	 */
-	protected function with_test_package_selection( $result, E2EEnvInfo $env_info ) {
+	protected function with_run_details( $result, E2EEnvInfo $env_info ) {
 		if ( is_array( $result ) && $this->test_package_selection !== null ) {
 			$result['test_package_selection'] = $this->test_package_selection->to_array( $this->installed_woocommerce_version( $env_info ) );
 		}
 
-		return $result;
+		return App::make( RunOutcome::class )->add_to( $result );
 	}
 
 	/**
@@ -1094,7 +1162,18 @@ class RunE2ECommand extends QITCommand {
 			$run_info['remote_report'] = $report_url;
 		}
 
-		$run_info = $this->with_test_package_selection( $run_info, $env_info );
+		$this->write_run_info( $this->with_run_details( $run_info, $env_info ) );
+	}
+
+	private function is_run_info_saved(): bool {
+		return $this->run_info_saved;
+	}
+
+	/**
+	 * @param array<string,mixed> $run_info
+	 */
+	private function write_run_info( array $run_info ): void {
+		$this->run_info_saved = true;
 
 		// Save to last-run.json
 		$last_run_file = Config::get_qit_dir() . '/last-run.json';
@@ -1105,7 +1184,7 @@ class RunE2ECommand extends QITCommand {
 		if ( ! is_dir( $runs_dir ) ) {
 			mkdir( $runs_dir, 0755, true );
 		}
-		$run_file = $runs_dir . '/' . $run_id . '.json';
+		$run_file = $runs_dir . '/' . $run_info['run_id'] . '.json';
 		file_put_contents( $run_file, json_encode( $run_info, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES ) );
 
 		// Clean up old run files (keep last 10)
@@ -1222,6 +1301,8 @@ class RunE2ECommand extends QITCommand {
 				echo "\n\n━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n";
 				echo "⚠️  Test interrupted by user (Ctrl+C)\n";
 				echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n";
+
+				App::make( RunOutcome::class )->fail( null, 'interrupted' );
 
 				// Mark that we were interrupted
 				App::setVar( 'qit_test_interrupted', true );

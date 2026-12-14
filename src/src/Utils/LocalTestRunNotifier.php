@@ -15,6 +15,7 @@ use QIT_CLI\Performance\MetricsExtractor;
 use QIT_CLI\Performance\Result\PerformanceTestResult;
 use QIT_CLI\PreCommand\Objects\Extension;
 use QIT_CLI\RequestBuilder;
+use QIT_CLI\RunOutcome;
 use QIT_CLI\Upload;
 use QIT_CLI\Zipper;
 use Symfony\Component\Console\Command\Command;
@@ -120,6 +121,9 @@ class LocalTestRunNotifier {
 			$body['group_id'] = getenv( 'QIT_TEST_GROUP_ID' );
 		}
 
+		$outcome = App::make( RunOutcome::class );
+		$outcome->request_test_run();
+
 		$r = App::make( RequestBuilder::class )
 				->with_url( get_manager_url() . '/wp-json/cd/v1/local-test-started' )
 				->with_method( 'POST' )
@@ -136,9 +140,10 @@ class LocalTestRunNotifier {
 			throw new \UnexpectedValueException( "Couldn't communicate with QIT Manager servers to record test run." );
 		}
 
-		if ( App::make( Output::class )->isVerbose() ) {
-			App::make( Output::class )->writeln( "Test run created with ID: {$response['test_run_id']}" );
-		}
+		$outcome->accept( $response['test_run_id'] );
+
+		// Always shown. Without it, a run that fails later looks as if QIT never had it.
+		App::make( Output::class )->writeln( "Test run created with ID: {$response['test_run_id']}" );
 
 		App::setVar( 'test_run_id', $response['test_run_id'] );
 		App::setVar( 'attachment_base_url', $response['allure_report_url'] );

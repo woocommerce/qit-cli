@@ -45,7 +45,7 @@ class ExposedRunWooE2ETestCommand extends RunWooE2ETestCommand {
 		$env_info->env_id              = $env_id;
 		$env_info->woocommerce_version = $installed;
 
-		return $this->with_test_package_selection( $result, $env_info );
+		return $this->with_run_details( $result, $env_info );
 	}
 
 	/** @return mixed */
@@ -54,7 +54,7 @@ class ExposedRunWooE2ETestCommand extends RunWooE2ETestCommand {
 		$env_info->env_id              = 'qitenv1';
 		$env_info->woocommerce_version = $installed;
 
-		return $this->with_test_package_selection( [], $env_info );
+		return $this->with_run_details( [], $env_info );
 	}
 }
 
@@ -1048,7 +1048,7 @@ class RunWooE2ETestPackageSelectionTest extends \QIT_CLI_Tests\QITTestCase {
 
 			/** @return mixed */
 			public function report() {
-				return $this->with_test_package_selection( [ 'status' => 'success' ], new E2EEnvInfo() );
+				return $this->with_run_details( [ 'status' => 'success' ], new E2EEnvInfo() );
 			}
 		};
 

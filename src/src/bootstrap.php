@@ -59,6 +59,7 @@ use QIT_CLI\IO\Input;
 use QIT_CLI\IO\Output;
 use QIT_CLI\ManagerBackend;
 use QIT_CLI\ManagerSync;
+use QIT_CLI\RunOutcome;
 use QIT_CLI\Tunnel\TunnelRunner;
 use Stecman\Component\Symfony\Console\BashCompletion\CompletionCommand;
 use Symfony\Component\Console\Application;
@@ -119,6 +120,7 @@ $container->singleton( Serializer::class, function () {
 $container->bind( OutputInterface::class, $container->make( Output::class ) );
 $container->bind( InputInterface::class, $container->make( Input::class ) );
 $container->singleton( ManagerSync::class );
+$container->singleton( RunOutcome::class );
 $container->singleton( Config::class );
 $container->singleton( ManagerBackend::class );
 $container->singleton( Cache::class );

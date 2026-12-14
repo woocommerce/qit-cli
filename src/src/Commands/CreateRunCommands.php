@@ -8,8 +8,10 @@ use QIT_CLI\Cache;
 use QIT_CLI\Commands\RunE2ECommand;
 use QIT_CLI\QITInput;
 use QIT_CLI\RemoteTestRunner;
+use QIT_CLI\RunOutcome;
 use Symfony\Component\Console\Application;
 use Symfony\Component\Console\Input\InputArgument;
+use Symfony\Component\Console\Input\InputInterface;
 use Symfony\Component\Console\Input\InputOption;
 use Symfony\Component\Console\Output\OutputInterface;
 
@@ -78,6 +80,13 @@ class CreateRunCommands extends DynamicCommandCreator {
 				parent::__construct( $test_type );
 				$this->setName( "run:$test_type" );
 				$this->setDescription( "Run $test_type tests on QIT (waits for completion by default)" );
+			}
+
+			public function execute( InputInterface $input, OutputInterface $output ): int {
+				// Before anything is read, so that an invalid qit.json is reported too.
+				App::make( RunOutcome::class )->begin( true );
+
+				return parent::execute( $input, $output );
 			}
 
 			/**
