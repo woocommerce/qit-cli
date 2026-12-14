@@ -36,6 +36,23 @@ class RequestBuilder {
 	/** @var int */
 	protected $retry_429 = 5;
 
+	/**
+	 * Gateway errors that are worth another try when downloading a file. A download is a
+	 * plain GET, so repeating it is safe. Any other error status fails on the first attempt.
+	 */
+	protected const DOWNLOAD_RETRY_STATUS_CODES = [ 502, 503, 504 ];
+
+	/**
+	 * A file download is retried up to 3 times, after about 5, 10 and 20 seconds (plus up to
+	 * 5 seconds of jitter each), so a persistent error adds at most 50 seconds of waiting.
+	 *
+	 * A Retry-After header replaces the wait for that retry, so a server that sends one can make
+	 * the total 195 seconds at most. If it asks for more than MAX_DOWNLOAD_RETRY_WAIT_SECONDS,
+	 * the download fails right away instead.
+	 */
+	protected const MAX_DOWNLOAD_RETRIES            = 3;
+	protected const MAX_DOWNLOAD_RETRY_WAIT_SECONDS = 60;
+
 	/** @var int */
 	protected $timeout_in_seconds = 30;
 
@@ -430,21 +447,94 @@ class RequestBuilder {
 	/**
 	 * Downloads a file from the specified URL and writes it to the specified path.
 	 *
+	 * HTTP 502, 503 and 504 responses are retried, see MAX_DOWNLOAD_RETRIES.
+	 *
 	 * @param string $url The URL to download the file from.
 	 * @param string $file_path The path of the file to write to.
+	 * @param string $name What is being downloaded, such as "woocommerce/activation:11.4", to name it in messages.
 	 *
 	 * @throws \RuntimeException If an error occurs during downloading or file handling.
 	 * @throws \LogicException If no mock is found for the URL during unit tests.
 	 */
-	public static function download_file( string $url, string $file_path ): void {
+	public static function download_file( string $url, string $file_path, string $name = '' ): void {
 		$output = App::make( Output::class );
 
 		if ( $output->isVeryVerbose() ) {
 			$output->writeln( "Downloading $url into $file_path..." );
 		}
 
-		// Apply rate limiting for downloads
-		self::apply_rate_limit( $url );
+		$retries = 0;
+
+		while ( true ) {
+			// Apply rate limiting for downloads
+			self::apply_rate_limit( $url );
+
+			$response = static::attempt_download( $url, $file_path );
+			$delay    = self::download_retry_delay( $response['status'], $response['headers'], $retries );
+
+			if ( $delay === null ) {
+				break;
+			}
+
+			// Remove the error page before retrying.
+			self::delete_download_file( $file_path );
+			++$retries;
+
+			$output->writeln( sprintf(
+				'<comment>Download of %s failed with HTTP %d. Waiting %d seconds and retrying (%d/%d)...</comment>',
+				$name !== '' ? $name : self::sanitize_download_url_for_logs( $url ),
+				$response['status'],
+				$delay,
+				$retries,
+				self::MAX_DOWNLOAD_RETRIES
+			) );
+
+			static::wait_before_download_retry( $delay );
+		}
+
+		self::assert_download_succeeded( $response['status'], $url, $file_path, $response['effective_url'], $name, $retries + 1 );
+	}
+
+	/**
+	 * How long to wait before trying a download again, or null if it should not be retried.
+	 *
+	 * @param int    $http_code The HTTP status of the last attempt.
+	 * @param string $headers   The raw response headers of the last attempt.
+	 * @param int    $retries   How many retries were already made.
+	 */
+	protected static function download_retry_delay( int $http_code, string $headers, int $retries ): ?int {
+		if ( $retries >= self::MAX_DOWNLOAD_RETRIES || ! in_array( $http_code, self::DOWNLOAD_RETRY_STATUS_CODES, true ) ) {
+			return null;
+		}
+
+		$delay = self::parse_retry_after( $headers ) ?? 5 * ( 2 ** $retries );
+
+		if ( $delay > self::MAX_DOWNLOAD_RETRY_WAIT_SECONDS ) {
+			return null;
+		}
+
+		// Jitter, so that parallel CI jobs do not all retry at the same time.
+		return max( 1, $delay ) + rand( 0, 5 );
+	}
+
+	protected static function wait_before_download_retry( int $seconds ): void {
+		if ( defined( 'UNIT_TESTS' ) ) {
+			return;
+		}
+
+		sleep( $seconds );
+	}
+
+	/**
+	 * Makes a single attempt at a download, writing whatever the server returns to $file_path.
+	 *
+	 * @return array{status: int, headers: string, effective_url: string|null}
+	 *
+	 * @throws \RuntimeException If an error occurs during downloading or file handling.
+	 * @throws \LogicException If no mock is found for the URL during unit tests.
+	 */
+	protected static function attempt_download( string $url, string $file_path ): array {
+		$output = App::make( Output::class );
 
 		// Check for mock response in unit tests
 		if ( defined( 'UNIT_TESTS' ) ) {
@@ -459,33 +549,48 @@ class RequestBuilder {
 				throw new \RuntimeException( $error_message );
 			}
 
+			// A list of responses is served one per attempt.
+			if ( is_array( $mocked ) && isset( $mocked['responses'] ) ) {
+				$responses = $mocked['responses'];
+				$next      = array_shift( $responses );
+				if ( is_null( $next ) ) {
+					throw new \LogicException( 'No mock responses left for ' . $url );
+				}
+				App::setVar( 'mock_' . $url, [ 'responses' => $responses ] );
+				$mocked = $next;
+			}
+
 			if ( is_array( $mocked ) ) {
 				$mock_body = (string) ( $mocked['body'] ?? '' );
 				if ( file_put_contents( $file_path, $mock_body ) === false ) {
 					throw new \RuntimeException( 'Could not write mock response to file: ' . $file_path );
 				}
 
-				$mock_status = isset( $mocked['status'] ) ? (int) $mocked['status'] : 200;
-				self::assert_download_succeeded( $mock_status, $url, $file_path, $mocked['effective_url'] ?? null );
-
 				if ( $output->isVerbose() ) {
 					$output->writeln( "Used mock response for $url, written to $file_path" );
 				}
 
-				return;
+				return [
+					'status'        => isset( $mocked['status'] ) ? (int) $mocked['status'] : 200,
+					'headers'       => $mocked['headers'] ?? '',
+					'effective_url' => $mocked['effective_url'] ?? null,
+				];
 			}
 
 			// Write mock response to file
 			if ( file_put_contents( $file_path, $mocked ) === false ) {
 				throw new \RuntimeException( 'Could not write mock response to file: ' . $file_path );
 			}
-			self::assert_download_succeeded( 200, $url, $file_path );
 
 			if ( $output->isVerbose() ) {
 				$output->writeln( "Used mock response for $url, written to $file_path" );
 			}
 
-			return;
+			return [
+				'status'        => 200,
+				'headers'       => '',
+				'effective_url' => null,
+			];
 		}
 
 		// Integration test fixtures — serve local zips instead of downloading.
@@ -513,7 +618,11 @@ class RequestBuilder {
 				copy( $fixture_file, $file_path );
 				self::log_request( $url, 'download:fixture' );
 
-				return;
+				return [
+					'status'        => 200,
+					'headers'       => '',
+					'effective_url' => null,
+				];
 			}
 
 			// No fixture found — fail loudly so we know a test needs a new fixture.
@@ -523,19 +632,37 @@ class RequestBuilder {
 			);
 		}
 
+		return self::download_from_network( $url, $file_path );
+	}
+
+	/**
+	 * @return array{status: int, headers: string, effective_url: string|null}
+	 *
+	 * @throws \RuntimeException If the file cannot be written or the transfer fails.
+	 */
+	protected static function download_from_network( string $url, string $file_path ): array {
+		$output = App::make( Output::class );
+
 		// Open file for writing, create it if it doesn't exist.
 		$fp = fopen( $file_path, 'w' );
 		if ( $fp === false ) {
 			throw new \RuntimeException( 'Could not open file for writing: ' . $file_path );
 		}
 
-		$curl = curl_init();
+		$headers = '';
+		$curl    = curl_init();
 
 		$curl_parameters = [
 			CURLOPT_URL            => $url,
 			CURLOPT_RETURNTRANSFER => false, // Directly write the output.
 			CURLOPT_FOLLOWLOCATION => true,
 			CURLOPT_FILE           => $fp,   // Write the output to the file.
+			CURLOPT_HEADERFUNCTION => static function ( $curl, string $line ) use ( &$headers ): int { // phpcs:ignore Generic.CodeAnalysis.UnusedFunctionParameter.FoundBeforeLastUsed
+				// Each response in a redirect chain starts with a status line. Keep only the last one's headers.
+				$headers = strpos( $line, 'HTTP/' ) === 0 ? $line : $headers . $line;
+
+				return strlen( $line );
+			},
 		];
 
 		try {
@@ -572,19 +699,23 @@ class RequestBuilder {
 			throw new \RuntimeException( 'Curl ' . $curl_error );
 		}
 
-		self::assert_download_succeeded( $http_code, $url, $file_path, $effective_url );
+		return [
+			'status'        => $http_code,
+			'headers'       => $headers,
+			'effective_url' => $effective_url,
+		];
 	}
 
 	/**
 	 * Validate a completed file download and remove unusable files before throwing.
 	 */
-	protected static function assert_download_succeeded( int $http_code, string $url, string $file_path, ?string $effective_url = null ): void {
+	protected static function assert_download_succeeded( int $http_code, string $url, string $file_path, ?string $effective_url = null, string $name = '', int $attempts = 1 ): void {
 		// A transport-level success can still be an HTTP error (404, 403, 5xx). With
 		// CURLOPT_FILE the error body is streamed to $file_path, so without this guard
 		// a 404 "Not found" page (e.g. a WordPress.org download URL for a version that
 		// does not exist) masquerades as the downloaded zip and only fails later as a
 		// misleading "invalid zip" error. Fail loudly here, naming the real cause.
-		$http_error = self::download_http_error_message( $http_code, $url, $file_path, $effective_url );
+		$http_error = self::download_http_error_message( $http_code, $url, $file_path, $effective_url, $name, $attempts );
 		if ( $http_error !== null ) {
 			self::delete_download_file( $file_path );
 			throw new \RuntimeException( $http_error );
@@ -594,7 +725,7 @@ class RequestBuilder {
 		$file_size = file_exists( $file_path ) ? filesize( $file_path ) : false;
 		if ( $file_size === false || $file_size <= 0 ) {
 			self::delete_download_file( $file_path );
-			throw new \RuntimeException( 'Download failed: empty response for ' . self::sanitize_download_url_for_logs( $effective_url ?: $url ) );
+			throw new \RuntimeException( 'Download failed: empty response for ' . ( $name !== '' ? "$name from " : '' ) . self::sanitize_download_url_for_logs( $effective_url ?: $url ) );
 		}
 	}
 
@@ -603,7 +734,7 @@ class RequestBuilder {
 	 * when the status is acceptable. Extracted so the branch is unit-testable
 	 * without performing a real network download.
 	 */
-	protected static function download_http_error_message( int $http_code, string $url, string $file_path, ?string $effective_url = null ): ?string {
+	protected static function download_http_error_message( int $http_code, string $url, string $file_path, ?string $effective_url = null, string $name = '', int $attempts = 1 ): ?string {
 		if ( $http_code >= 200 && $http_code < 300 ) {
 			return null;
 		}
@@ -621,10 +752,11 @@ class RequestBuilder {
 			: '';
 
 		return sprintf(
-			'Download failed: HTTP %d for %s%s',
+			'Download failed: HTTP %d for %s%s%s',
 			$http_code,
+			$name !== '' ? "$name from " : '',
 			$url_for_logs,
-			$effective_url_suffix . ( $snippet !== '' ? ' - response body starts with: ' . $snippet : '' )
+			$effective_url_suffix . ( $attempts > 1 ? " after $attempts attempts" : '' ) . ( $snippet !== '' ? ' - response body starts with: ' . $snippet : '' )
 		);
 	}
 
@@ -649,55 +781,55 @@ class RequestBuilder {
 		}
 	}
 
-	protected function wait_after_429( string $headers, int $max_wait = 180 ): int {
+	/**
+	 * The number of seconds a Retry-After header asks to wait, or null if there is no usable one.
+	 *
+	 * @param string $headers Raw response headers.
+	 */
+	protected static function parse_retry_after( string $headers ): ?int {
 		$retry_after = null;
-
-		// HTTP dates are always expressed in GMT, never in local time. (RFC 9110 5.6.7).
-		$gmt_timezone = new \DateTimeZone( 'GMT' );
-
-		// HTTP headers are case-insensitive according to RFC 7230.
-		$headers = strtolower( $headers );
 
 		foreach ( explode( "\r\n", $headers ) as $header ) {
 			/**
 			 * Retry-After header is specified by RFC 9110 10.2.3
 			 *
 			 * It can be formatted as http-date, or int (seconds).
+			 * Header names are case-insensitive according to RFC 7230.
 			 *
 			 * Retry-After: Fri, 31 Dec 1999 23:59:59 GMT
 			 * Retry-After: 120
 			 *
 			 * @link https://datatracker.ietf.org/doc/html/rfc9110#section-10.2.3
 			 */
-			if ( strpos( $header, 'retry-after:' ) !== false ) {
-				$retry_after_header = trim( substr( $header, strpos( $header, ':' ) + 1 ) );
+			if ( stripos( $header, 'retry-after:' ) !== 0 ) {
+				continue;
+			}
 
-				// seconds.
-				if ( is_numeric( $retry_after_header ) ) {
-					$retry_after = intval( $retry_after_header );
-				} else {
-					// Parse as HTTP-date in GMT timezone.
-					try {
-						$retry_after = ( new \DateTime( $retry_after_header, $gmt_timezone ) )->getTimestamp() - ( new \DateTime( 'now', $gmt_timezone ) )->getTimestamp();
-					} catch ( \Exception $e ) {
-						$retry_after = null;
-					}
-					// http-date.
-					$retry_after_time = strtotime( $retry_after_header );
-					if ( $retry_after_time !== false ) {
-						$retry_after = $retry_after_time - time();
-					}
-				}
+			$value = trim( substr( $header, strlen( 'retry-after:' ) ) );
 
-				if ( ! defined( 'UNIT_TESTS' ) ) {
-					App::make( Output::class )->writeln( sprintf( 'Got 429. Retrying after %d seconds...', $retry_after ) );
-				}
+			if ( is_numeric( $value ) ) {
+				$retry_after = (int) $value;
+				continue;
+			}
+
+			// An http-date names its own timezone (always GMT), so this does not depend on the local one.
+			$time = strtotime( $value );
+			if ( $time !== false ) {
+				$retry_after = $time - time();
 			}
 		}
 
-		// If no retry-after is specified, do a back-off.
+		return $retry_after;
+	}
+
+	protected function wait_after_429( string $headers, int $max_wait = 180 ): int {
+		$retry_after = self::parse_retry_after( $headers );
+
 		if ( is_null( $retry_after ) ) {
+			// If no retry-after is specified, do a back-off.
 			$retry_after = 5 * pow( 2, abs( $this->retry_429 - 5 ) );
+		} elseif ( ! defined( 'UNIT_TESTS' ) ) {
+			App::make( Output::class )->writeln( sprintf( 'Got 429. Retrying after %d seconds...', $retry_after ) );
 		}
 
 		// Ensure we wait at least 1 second.

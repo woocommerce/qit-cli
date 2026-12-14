@@ -1176,7 +1176,7 @@ class TestPackageDownloader {
 			$this->output->writeln( "Downloading package: $reference" );
 		}
 
-		RequestBuilder::download_file( $metadata['url'], $zip_file );
+		RequestBuilder::download_file( $metadata['url'], $zip_file, $reference );
 
 		// Validate the ZIP file
 		$this->zipper->validate_zip( $zip_file );
@@ -1397,7 +1397,7 @@ class TestPackageDownloader {
 			}
 		} else {
 			// Just download without extracting
-			$this->download_file( $url_info['url'], $file_path );
+			$this->download_file( $url_info['url'], $file_path, $package_id );
 
 			// Verify checksum if enabled and available
 			if ( $verify && ! empty( $url_info['checksum'] ) ) {
@@ -1457,10 +1457,11 @@ class TestPackageDownloader {
 	 *
 	 * @param string $url
 	 * @param string $destination
+	 * @param string $package_id
 	 * @throws \RuntimeException When download fails.
 	 */
-	protected function download_file( string $url, string $destination ): void {
-		RequestBuilder::download_file( $url, $destination );
+	protected function download_file( string $url, string $destination, string $package_id ): void {
+		RequestBuilder::download_file( $url, $destination, $package_id );
 	}
 
 	/**

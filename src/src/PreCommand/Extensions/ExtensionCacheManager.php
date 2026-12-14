@@ -282,7 +282,7 @@ class ExtensionCacheManager {
 			$this->output->writeln( "Downloading {$extension->type} {$extension->slug} from {$extension->source}" );
 		}
 
-		RequestBuilder::download_file( $extension->source, $cache_file );
+		RequestBuilder::download_file( $extension->source, $cache_file, "{$extension->type} {$extension->slug}" );
 
 		// Validate download
 		try {
