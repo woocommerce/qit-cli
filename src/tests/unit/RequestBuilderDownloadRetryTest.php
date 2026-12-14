@@ -6,6 +6,7 @@ use QIT_CLI\App;
 use QIT_CLI\Cache;
 use QIT_CLI\Config;
 use QIT_CLI\IO\Output;
+use QIT_CLI\PreCommand\Configuration\Parser\TestPackageManifestParser;
 use QIT_CLI\PreCommand\Download\TestPackageDownloader;
 use QIT_CLI\PreCommand\Extensions\EntrypointDetector;
 use QIT_CLI\PreCommand\Extensions\ExtensionCacheManager;
@@ -465,6 +466,166 @@ class RequestBuilderDownloadRetryTest extends QITTestCase {
 			$this->assertStringContainsString( 'HTTP 504 for ' . self::PACKAGE . ' from https://example.com/retry-fixture.zip after 4 attempts', $e->getMessage() );
 			$this->assertStringNotContainsString( 'secret', $e->getMessage() );
 		}
+	}
+
+	public function test_a_package_zip_failing_its_checksum_keeps_the_one_another_process_saved(): void {
+		$good = $this->package_zip();
+		App::setVar( 'mock_' . self::PACKAGE_URL, [
+			'responses' => [
+				[ 'status' => 504, 'body' => 'Gateway Time-out' ],
+				[ 'status' => 200, 'body' => 'corrupt' ],
+			],
+		] );
+		file_put_contents( $this->package_zip_path(), $good );
+
+		try {
+			$this->process_package( hash( 'sha256', $good ), false );
+			$this->fail( 'Expected the checksum to be rejected.' );
+		} catch ( \RuntimeException $e ) {
+			$this->assertSame( 'Checksum verification failed', $e->getMessage() );
+		}
+
+		$this->assertSame( $good, file_get_contents( $this->package_zip_path() ) );
+		$this->assertSame( [ 'woocommerce-retry-fixture-1.0.0.zip' ], $this->package_files() );
+	}
+
+	public function test_a_verified_package_zip_is_saved_and_leaves_nothing_else(): void {
+		$good = $this->package_zip();
+		App::setVar( 'mock_' . self::PACKAGE_URL, $good );
+		file_put_contents( $this->package_zip_path(), 'an older file' );
+		$abandoned = $this->package_zip_path() . '.0123456789abcdef.zip';
+		touch( $abandoned, time() - 2 * DAY_IN_SECONDS );
+
+		$result = $this->process_package( hash( 'sha256', $good ), false );
+
+		$this->assertSame( $this->package_zip_path(), $result['downloaded_to'] );
+		$this->assertTrue( $result['checksum_verified'] );
+		$this->assertSame( $good, file_get_contents( $this->package_zip_path() ) );
+		$this->assertSame( [ 'woocommerce-retry-fixture-1.0.0.zip' ], $this->package_files() );
+	}
+
+	/**
+	 * @dataProvider rejected_package_provider
+	 */
+	public function test_a_rejected_package_keeps_the_zip_another_process_saved( string $rejected_by, bool $cleanup_zip, string $message ): void {
+		App::setVar( 'mock_' . self::PACKAGE_URL, 'a bad download' );
+		file_put_contents( $this->package_zip_path(), 'from another process' );
+		$reject    = new \RuntimeException( 'rejected' );
+		$validated = '';
+		$zipper    = $this->createMock( Zipper::class );
+		$validator = $this->createMock( ArtifactValidator::class );
+		$zipper->method( 'validate_zip' )->willReturnCallback( function ( string $path ) use ( &$validated, $rejected_by, $reject ) {
+			$validated = $path;
+			if ( $rejected_by === 'zip' ) {
+				throw $reject;
+			}
+		} );
+		if ( $rejected_by === 'artifact' ) {
+			$validator->method( 'validate_test_package' )->willThrowException( $reject );
+		}
+		$downloader = new TestPackageDownloader( App::make( Cache::class ), $zipper, $this->output, new TestPackageManifestParser(), $validator );
+
+		try {
+			$this->process_package( null, true, $cleanup_zip, $downloader );
+			$this->fail( 'Expected the download to be rejected.' );
+		} catch ( \RuntimeException $e ) {
+			$this->assertStringContainsString( $message, $e->getMessage() );
+		}
+
+		// In the same directory, and with a name that delete_abandoned_downloads() recognises.
+		$this->assertRegExp( '/^' . preg_quote( $this->package_zip_path(), '/' ) . '\.[0-9a-f]{16}\.zip$/', $validated );
+		$this->assertSame( 'from another process', file_get_contents( $this->package_zip_path() ) );
+		$this->assertSame( [ 'woocommerce-retry-fixture-1.0.0.zip' ], $this->package_files() );
+	}
+
+	/**
+	 * @return array<string,array{string,bool,string}>
+	 */
+	public function rejected_package_provider(): array {
+		return [
+			'corrupt ZIP'                      => [ 'zip', true, 'Package processing failed: rejected' ],
+			'corrupt ZIP, kept'                => [ 'zip', false, 'Package processing failed: rejected' ],
+			'not a test package'               => [ 'artifact', true, 'Downloaded test package artifact failed validation' ],
+			'not a test package, its ZIP kept' => [ 'artifact', false, 'Downloaded test package artifact failed validation' ],
+		];
+	}
+
+	public function test_extracting_a_package_leaves_zips_saved_by_the_user_alone(): void {
+		App::setVar( 'mock_' . self::PACKAGE_URL, $this->package_zip() );
+		// The end of this version looks like the random ID of a temporary file.
+		$other_version = $this->work_dir . '/woocommerce-retry-fixture-1.0.0.0123456789abcdef.zip';
+		foreach ( [ $this->package_zip_path(), $other_version ] as $saved ) {
+			file_put_contents( $saved, 'saved by the user' );
+			touch( $saved, time() - 2 * DAY_IN_SECONDS );
+		}
+
+		$this->process_package( null, true );
+
+		$this->assertSame( 'saved by the user', file_get_contents( $this->package_zip_path() ) );
+		$this->assertSame( 'saved by the user', file_get_contents( $other_version ) );
+	}
+
+	/**
+	 * @dataProvider extract_provider
+	 */
+	public function test_a_package_zip_that_cannot_be_saved_is_reported( bool $extract ): void {
+		App::setVar( 'mock_' . self::PACKAGE_URL, $this->package_zip() );
+		mkdir( $this->package_zip_path() );
+		touch( $this->package_zip_path() . '/in-the-way' );
+
+		try {
+			$this->process_package( null, $extract, false );
+			$this->fail( 'Expected the ZIP not to be saved.' );
+		} catch ( \RuntimeException $e ) {
+			$this->assertStringContainsString( 'Could not move the downloaded ZIP to: ' . $this->package_zip_path(), $e->getMessage() );
+		}
+
+		$this->assertSame( [], glob( $this->package_zip_path() . '.*' ) );
+	}
+
+	/**
+	 * @return array<string,array{bool}>
+	 */
+	public function extract_provider(): array {
+		return [
+			'only downloading' => [ false ],
+			'extracting'       => [ true ],
+		];
+	}
+
+	public function test_extracting_a_package_keeps_its_zip_only_when_asked(): void {
+		$good = $this->package_zip();
+		App::setVar( 'mock_' . self::PACKAGE_URL, $good );
+
+		$this->process_package( null, true, true );
+		$this->assertSame( [ 'woocommerce-retry-fixture-1.0.0' ], $this->package_files() );
+
+		$this->process_package( null, true, false );
+		$this->assertSame( [ 'woocommerce-retry-fixture-1.0.0', 'woocommerce-retry-fixture-1.0.0.zip' ], $this->package_files() );
+		$this->assertSame( $good, file_get_contents( $this->package_zip_path() ) );
+	}
+
+	/**
+	 * Download the package as "qit package:download --force" does.
+	 *
+	 * @return array<string,mixed>
+	 */
+	private function process_package( ?string $checksum, bool $extract, bool $cleanup_zip = true, ?TestPackageDownloader $downloader = null ): array {
+		$url_info = [ 'url' => self::PACKAGE_URL, 'checksum' => $checksum ];
+
+		return ( $downloader ?? App::make( TestPackageDownloader::class ) )
+			->process_package( self::PACKAGE, $url_info, $this->work_dir, true, $extract, true, false, $cleanup_zip );
+	}
+
+	private function package_zip_path(): string {
+		return $this->work_dir . '/woocommerce-retry-fixture-1.0.0.zip';
+	}
+
+	/**
+	 * @return array<string> Everything in the output directory that belongs to the package.
+	 */
+	private function package_files(): array {
+		return array_map( 'basename', glob( $this->work_dir . '/woocommerce-retry-fixture-*' ) );
 	}
 
 	private function woocommerce(): Extension {

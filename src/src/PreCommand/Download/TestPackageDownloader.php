@@ -1170,42 +1170,49 @@ class TestPackageDownloader {
 		}
 
 		// Download the package
-		$zip_file = $target_dir . '.zip';
+		$zip_file = $this->make_private_zip_path( $target_dir . '.zip' );
 
-		if ( ! $this->output->isQuiet() ) {
-			$this->output->writeln( "Downloading package: $reference" );
-		}
-
-		RequestBuilder::download_file( $metadata['url'], $zip_file, $reference );
-
-		// Validate the ZIP file
-		$this->zipper->validate_zip( $zip_file );
-
-		// Clean existing directory if it exists
-		if ( is_dir( $target_dir ) ) {
-			$this->recursive_rmdir( $target_dir );
-		}
-
-		// Allow extraction into parent directory
-		$parent_dir = dirname( $target_dir );
-		if ( is_dir( $parent_dir ) ) {
-			$this->zipper->allow_extract_into( [ $parent_dir ] );
-		}
-
-		// Extract the package
-		$this->zipper->extract_zip( $zip_file, $target_dir );
-		unset( self::$playwright_checked_dirs[ $this->resolve_package_dir( $target_dir ) ] );
-
-		// Validate test package artifact integrity
 		try {
-			$this->artifact_validator->validate_test_package( $target_dir, $reference );
-		} catch ( \Exception $e ) {
-			// Invalid artifact, clean up
-			$this->recursive_rmdir( $target_dir );
+			if ( ! $this->output->isQuiet() ) {
+				$this->output->writeln( "Downloading package: $reference" );
+			}
+
+			RequestBuilder::download_file( $metadata['url'], $zip_file, $reference );
+
+			// Validate the ZIP file
+			$this->zipper->validate_zip( $zip_file );
+
+			// Clean existing directory if it exists
+			if ( is_dir( $target_dir ) ) {
+				$this->recursive_rmdir( $target_dir );
+			}
+
+			// Allow extraction into parent directory
+			$parent_dir = dirname( $target_dir );
+			if ( is_dir( $parent_dir ) ) {
+				$this->zipper->allow_extract_into( [ $parent_dir ] );
+			}
+
+			// Extract the package
+			$this->zipper->extract_zip( $zip_file, $target_dir );
+			unset( self::$playwright_checked_dirs[ $this->resolve_package_dir( $target_dir ) ] );
+
+			// Validate test package artifact integrity
+			try {
+				$this->artifact_validator->validate_test_package( $target_dir, $reference );
+			} catch ( \Exception $e ) {
+				// Invalid artifact, clean up
+				$this->recursive_rmdir( $target_dir );
+				throw new \RuntimeException( 'Downloaded test package artifact failed validation: ' . $e->getMessage() );
+			}
+
+			if ( ! $cleanup_zip ) {
+				$this->publish_zip( $zip_file, $target_dir . '.zip' );
+			}
+		} finally {
 			if ( file_exists( $zip_file ) ) {
 				unlink( $zip_file );
 			}
-			throw new \RuntimeException( 'Downloaded test package artifact failed validation: ' . $e->getMessage() );
 		}
 
 		// Make all shell scripts executable
@@ -1235,12 +1242,28 @@ class TestPackageDownloader {
 			$this->install_playwright_browsers_if_needed( $target_dir );
 		}
 
-		// Clean up ZIP file if requested
-		if ( $cleanup_zip && file_exists( $zip_file ) ) {
-			unlink( $zip_file );
-		}
-
 		return $target_dir;
+	}
+
+	/**
+	 * A temporary path, next to $path, to download a ZIP to. The ZIP is moved to $path only
+	 * once it is verified, so that a bad download never replaces or deletes a good ZIP saved
+	 * there by another QIT process in the meantime.
+	 */
+	private function make_private_zip_path( string $path ): string {
+		RequestBuilder::delete_abandoned_downloads( dirname( $path ), basename( $path ) );
+
+		return $path . '.' . bin2hex( random_bytes( 8 ) ) . '.zip';
+	}
+
+	/**
+	 * @throws \RuntimeException If the ZIP cannot be moved.
+	 */
+	private function publish_zip( string $private_zip, string $path ): void {
+		// Silenced because a PHP warning ends the process in JSON mode, before the exception and the cleanup.
+		if ( ! @rename( $private_zip, $path ) ) { // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
+			throw new \RuntimeException( "Could not move the downloaded ZIP to: $path" );
+		}
 	}
 
 	/**
@@ -1397,13 +1420,22 @@ class TestPackageDownloader {
 			}
 		} else {
 			// Just download without extracting
-			$this->download_file( $url_info['url'], $file_path, $package_id );
+			$private_zip = $this->make_private_zip_path( $file_path );
 
-			// Verify checksum if enabled and available
-			if ( $verify && ! empty( $url_info['checksum'] ) ) {
-				if ( ! $this->verify_checksum( $file_path, $url_info['checksum'] ) ) {
-					unlink( $file_path ); // Clean up failed download
-					throw new \RuntimeException( 'Checksum verification failed' );
+			try {
+				$this->download_file( $url_info['url'], $private_zip, $package_id );
+
+				// Verify checksum if enabled and available
+				if ( $verify && ! empty( $url_info['checksum'] ) ) {
+					if ( ! $this->verify_checksum( $private_zip, $url_info['checksum'] ) ) {
+						throw new \RuntimeException( 'Checksum verification failed' );
+					}
+				}
+
+				$this->publish_zip( $private_zip, $file_path );
+			} finally {
+				if ( file_exists( $private_zip ) ) {
+					unlink( $private_zip );
 				}
 			}
 
