@@ -854,10 +854,16 @@ class RequestBuilder {
 				continue;
 			}
 
-			// An http-date names its own timezone (always GMT), so this does not depend on the local one.
-			$time = strtotime( $value );
-			if ( $time !== false ) {
-				$retry_after = $time - time();
+			// An empty value would parse as the current time.
+			if ( $value === '' ) {
+				continue;
+			}
+
+			// An http-date is always in UTC, but the obsolete asctime format does not say so. (RFC 9110 5.6.7).
+			try {
+				$retry_after = ( new \DateTime( $value, new \DateTimeZone( 'UTC' ) ) )->getTimestamp() - time();
+			} catch ( \Exception $e ) {
+				continue;
 			}
 		}
 

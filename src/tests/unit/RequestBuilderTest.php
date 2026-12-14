@@ -49,6 +49,42 @@ class RequestBuilderTest extends TestCase {
 		$this->assertRetryDelayWithinRange( $expected_delay, $this->sut->wait_after_429( $headers, 130 ), 5 );
 	}
 
+	/**
+	 * @dataProvider http_date_format_provider
+	 */
+	public function test_retry_after_http_date_is_utc_in_any_local_timezone( string $format ) {
+		$timezone = date_default_timezone_get();
+		date_default_timezone_set( 'America/Denver' );
+
+		try {
+			$headers = 'Retry-After: ' . gmdate( $format, time() + 30 ) . "\r\nOther-Header: value";
+			$delay   = $this->sut->wait_after_429( $headers );
+		} finally {
+			date_default_timezone_set( $timezone );
+		}
+
+		// Up to a second can pass between creating the date and reading it.
+		$this->assertRetryDelayWithinRange( 29, $delay, 6 );
+	}
+
+	/**
+	 * The three formats of RFC 9110 5.6.7. Only asctime does not name its timezone.
+	 */
+	public function http_date_format_provider(): array {
+		return [
+			'IMF-fixdate' => [ 'D, d M Y H:i:s \G\M\T' ],
+			'RFC 850'     => [ 'l, d-M-y H:i:s \G\M\T' ],
+			'asctime'     => [ 'D M j H:i:s Y' ],
+		];
+	}
+
+	public function test_empty_retry_after_header() {
+		// The second backoff step (10 seconds) cannot be mistaken for a Retry-After of "now" plus jitter.
+		$this->sut->retry_429 = 4;
+
+		$this->assertRetryDelayWithinRange( 10, $this->sut->wait_after_429( "Retry-After: \r\nOther-Header: value" ), 5 );
+	}
+
 	public function test_no_retry_after_header() {
 		$headers = "Other-Header: value";
 
