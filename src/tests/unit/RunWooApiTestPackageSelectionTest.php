@@ -15,7 +15,7 @@ use Symfony\Component\Console\Output\OutputInterface;
  */
 class ExposedRunWooApiTestCommand extends RunWooApiTestCommand {
 	public function resolve_test_package_for_test( QITInput $input, OutputInterface $output ): string {
-		return $this->resolve_test_package( $input, $output );
+		return (string) $this->resolve_test_package( $input, $output )->get_package();
 	}
 }
 

@@ -43,9 +43,7 @@ class RunWooE2ETestCommand extends RunE2ECommand {
 			return $extension_set_error;
 		}
 
-		if ( empty( $input->getOption( 'test-package' ) ) ) {
-			$input->setOption( 'test-package', [ $this->resolve_test_package( $input, $output ) ] );
-		}
+		$this->select_test_package( $input, $output );
 
 		return parent::doExecute( $input, $output );
 	}
