@@ -285,7 +285,7 @@ class ExtensionCacheManager {
 		// Validate a private copy before it goes in the cache, so that a bad download never
 		// replaces or deletes a good file cached by another QIT process in the meantime.
 		RequestBuilder::delete_abandoned_downloads( dirname( $cache_file ) );
-		$private_file = $cache_file . '.' . bin2hex( random_bytes( 8 ) ) . '.zip';
+		$private_file = RequestBuilder::make_temporary_path( $cache_file, 'zip' );
 
 		try {
 			RequestBuilder::download_file( $extension->source, $private_file, "{$extension->type} {$extension->slug}" );

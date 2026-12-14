@@ -286,16 +286,17 @@ class RequestBuilderDownloadRetryTest extends QITTestCase {
 
 	public function test_files_of_killed_downloads_are_deleted_after_a_day(): void {
 		$abandoned = [
-			$this->target() . '.0123456789abcdef.part',
-			$this->target() . '.0123456789abcdef.zip',
-			$this->target() . '.0123456789abcdef.zip.fedcba9876543210.part',
+			$this->target() . '~0123456789abcdef.part',
+			$this->target() . '~0123456789abcdef.zip',
+			$this->target() . '~0123456789abcdef.zip~fedcba9876543210.part',
 		];
 		$kept      = [
 			// May still be running.
-			$this->target() . '.aaaaaaaaaaaaaaaa.part',
+			$this->target() . '~aaaaaaaaaaaaaaaa.part',
 			// Not ours.
-			$this->target() . '.notes.part',
-			$this->work_dir . '/other.zip.0123456789abcdef.part',
+			$this->target() . '~notes.part',
+			$this->target() . '.0123456789abcdef.zip',
+			$this->work_dir . '/other.zip~0123456789abcdef.part',
 		];
 		foreach ( array_merge( $abandoned, $kept ) as $file ) {
 			touch( $file, time() - 2 * DAY_IN_SECONDS );
@@ -317,7 +318,7 @@ class RequestBuilderDownloadRetryTest extends QITTestCase {
 		App::setVar( 'mock_' . self::WOO_URL, $this->createMinimalPluginZip( 'woocommerce', '11.4.0' ) );
 		$extension = $this->woocommerce();
 		// Cache names change daily, so an abandoned file belongs to a name that is no longer used.
-		$abandoned = dirname( $this->cache_file( $extension ) ) . '/woocommerce-yesterday.zip.0123456789abcdef.zip';
+		$abandoned = dirname( $this->cache_file( $extension ) ) . '/woocommerce-yesterday.zip~0123456789abcdef.zip';
 		touch( $abandoned, time() - 2 * DAY_IN_SECONDS );
 
 		App::make( ExtensionCacheManager::class )->ensure_cached( $extension, $this->work_dir );
@@ -493,7 +494,7 @@ class RequestBuilderDownloadRetryTest extends QITTestCase {
 		$good = $this->package_zip();
 		App::setVar( 'mock_' . self::PACKAGE_URL, $good );
 		file_put_contents( $this->package_zip_path(), 'an older file' );
-		$abandoned = $this->package_zip_path() . '.0123456789abcdef.zip';
+		$abandoned = $this->package_zip_path() . '~0123456789abcdef.zip';
 		touch( $abandoned, time() - 2 * DAY_IN_SECONDS );
 
 		$result = $this->process_package( hash( 'sha256', $good ), false );
@@ -533,7 +534,7 @@ class RequestBuilderDownloadRetryTest extends QITTestCase {
 		}
 
 		// In the same directory, and with a name that delete_abandoned_downloads() recognises.
-		$this->assertRegExp( '/^' . preg_quote( $this->package_zip_path(), '/' ) . '\.[0-9a-f]{16}\.zip$/', $validated );
+		$this->assertRegExp( '/^' . preg_quote( $this->package_zip_path(), '/' ) . '~[0-9a-f]{16}\.zip$/', $validated );
 		$this->assertSame( 'from another process', file_get_contents( $this->package_zip_path() ) );
 		$this->assertSame( [ 'woocommerce-retry-fixture-1.0.0.zip' ], $this->package_files() );
 	}
@@ -550,19 +551,37 @@ class RequestBuilderDownloadRetryTest extends QITTestCase {
 		];
 	}
 
-	public function test_extracting_a_package_leaves_zips_saved_by_the_user_alone(): void {
+	public function test_extracting_a_package_leaves_its_saved_zip_alone(): void {
 		App::setVar( 'mock_' . self::PACKAGE_URL, $this->package_zip() );
-		// The end of this version looks like the random ID of a temporary file.
-		$other_version = $this->work_dir . '/woocommerce-retry-fixture-1.0.0.0123456789abcdef.zip';
-		foreach ( [ $this->package_zip_path(), $other_version ] as $saved ) {
-			file_put_contents( $saved, 'saved by the user' );
-			touch( $saved, time() - 2 * DAY_IN_SECONDS );
-		}
+		file_put_contents( $this->package_zip_path(), 'saved by the user' );
+		touch( $this->package_zip_path(), time() - 2 * DAY_IN_SECONDS );
 
 		$this->process_package( null, true );
 
 		$this->assertSame( 'saved by the user', file_get_contents( $this->package_zip_path() ) );
-		$this->assertSame( 'saved by the user', file_get_contents( $other_version ) );
+	}
+
+	/**
+	 * @dataProvider extract_provider
+	 */
+	public function test_zips_saved_for_other_versions_are_kept( bool $extract ): void {
+		$downloader = App::make( TestPackageDownloader::class );
+		$saved      = [];
+		// Valid versions that start like the one downloaded below and end like a temporary file.
+		foreach ( [ '1.0.0.0123456789abcdef', '1.0.0.zip.0123456789abcdef', '1.0.0.zip-0123456789abcdef', '1.0.0.zip_0123456789abcdef' ] as $version ) {
+			$package = "woocommerce/retry-fixture:$version";
+			$this->assertTrue( $downloader->is_valid_package_identifier( $package ) );
+			App::setVar( 'mock_' . self::PACKAGE_URL, $this->package_zip() );
+			$saved[ $version ] = $downloader->process_package( $package, [ 'url' => self::PACKAGE_URL, 'checksum' => null ], $this->work_dir, true, false )['downloaded_to'];
+			touch( $saved[ $version ], time() - 2 * DAY_IN_SECONDS );
+		}
+
+		$this->process_package( null, $extract );
+
+		foreach ( $saved as $file ) {
+			$this->assertFileExists( $file );
+		}
+		$this->assertFalse( $downloader->is_valid_package_identifier( 'woocommerce/retry-fixture:1.0.0.zip~0123456789abcdef' ) );
 	}
 
 	/**
@@ -580,7 +599,7 @@ class RequestBuilderDownloadRetryTest extends QITTestCase {
 			$this->assertStringContainsString( 'Could not move the downloaded ZIP to: ' . $this->package_zip_path(), $e->getMessage() );
 		}
 
-		$this->assertSame( [], glob( $this->package_zip_path() . '.*' ) );
+		$this->assertSame( [], glob( $this->package_zip_path() . '?*' ) );
 	}
 
 	/**
@@ -664,7 +683,7 @@ class RequestBuilderDownloadRetryTest extends QITTestCase {
 	private function package_zip(): string {
 		$path = $this->work_dir . '/fixture.zip';
 		$zip  = new \ZipArchive();
-		$this->assertTrue( $zip->open( $path, \ZipArchive::CREATE ) );
+		$this->assertTrue( $zip->open( $path, \ZipArchive::CREATE | \ZipArchive::OVERWRITE ) );
 		$zip->addFromString( 'qit-test.json', json_encode( [
 			'package'   => 'woocommerce/retry-fixture',
 			'test_type' => 'e2e',

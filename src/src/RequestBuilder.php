@@ -468,7 +468,7 @@ class RequestBuilder {
 		self::delete_abandoned_downloads( dirname( $file_path ), basename( $file_path ) );
 
 		// In the same directory, so that moving it to $file_path is atomic.
-		$partial_file = $file_path . '.' . bin2hex( random_bytes( 8 ) ) . '.part';
+		$partial_file = self::make_temporary_path( $file_path, 'part' );
 		$retries      = 0;
 
 		try {
@@ -511,26 +511,41 @@ class RequestBuilder {
 	}
 
 	/**
-	 * Deletes the temporary files of downloads that were killed before they could clean up.
+	 * A unique path next to $path to prepare a download at, before it is moved to $path.
 	 *
-	 * Their names end in a random ID and ".part" or ".zip". Only files older than a day are
-	 * deleted, as a newer one may belong to a download that is still running.
+	 * The "~" keeps it apart from the files we save: package names and versions cannot contain
+	 * one. delete_abandoned_downloads() relies on that to never delete a saved file.
 	 *
-	 * @param string $directory   The directory to clean up.
-	 * @param string $name_prefix Only delete files whose name starts with this.
+	 * @param string $path      The final path.
+	 * @param string $extension The extension of the temporary path: "part" or "zip".
 	 */
-	public static function delete_abandoned_downloads( string $directory, string $name_prefix = '' ): void {
-		$names = is_dir( $directory ) ? scandir( $directory ) : false;
+	public static function make_temporary_path( string $path, string $extension ): string {
+		return $path . '~' . bin2hex( random_bytes( 8 ) ) . '.' . $extension;
+	}
 
-		foreach ( $names === false ? [] : $names as $name ) {
-			if ( ( $name_prefix !== '' && strpos( $name, $name_prefix . '.' ) !== 0 ) || ! preg_match( '/\.[0-9a-f]{16}\.(part|zip)$/', $name ) ) {
+	/**
+	 * Deletes what make_temporary_path() was used for by downloads that were killed before
+	 * they could clean up.
+	 *
+	 * Only deletes what is older than a day, as anything newer may belong to a download that
+	 * is still running.
+	 *
+	 * @param string $directory The directory to clean up.
+	 * @param string $name      Only clean up after downloads of the file with this name.
+	 */
+	public static function delete_abandoned_downloads( string $directory, string $name = '' ): void {
+		$names   = is_dir( $directory ) ? scandir( $directory ) : false;
+		$pattern = '/^' . ( $name !== '' ? preg_quote( $name, '/' ) : '.*' ) . '(~[0-9a-f]{16}\.(part|zip))+$/';
+
+		foreach ( $names === false ? [] : $names as $candidate ) {
+			if ( ! preg_match( $pattern, $candidate ) ) {
 				continue;
 			}
 
 			// Another process may be deleting the same files.
-			$modified = @filemtime( "$directory/$name" ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
+			$modified = @filemtime( "$directory/$candidate" ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
 			if ( $modified !== false && $modified < time() - DAY_IN_SECONDS ) {
-				@unlink( "$directory/$name" ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
+				@unlink( "$directory/$candidate" ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
 			}
 		}
 	}

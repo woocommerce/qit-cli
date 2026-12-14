@@ -1253,7 +1253,7 @@ class TestPackageDownloader {
 	private function make_private_zip_path( string $path ): string {
 		RequestBuilder::delete_abandoned_downloads( dirname( $path ), basename( $path ) );
 
-		return $path . '.' . bin2hex( random_bytes( 8 ) ) . '.zip';
+		return RequestBuilder::make_temporary_path( $path, 'zip' );
 	}
 
 	/**
