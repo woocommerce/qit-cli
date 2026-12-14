@@ -449,12 +449,14 @@ class RequestBuilder {
 	 *
 	 * HTTP 502, 503 and 504 responses are retried, see MAX_DOWNLOAD_RETRIES.
 	 *
+	 * The file only appears at $file_path once it is complete. Until then, and if the download
+	 * fails, anything already there is left alone: another QIT process may have put it there.
+	 *
 	 * @param string $url The URL to download the file from.
 	 * @param string $file_path The path of the file to write to.
 	 * @param string $name What is being downloaded, such as "woocommerce/activation:11.4", to name it in messages.
 	 *
 	 * @throws \RuntimeException If an error occurs during downloading or file handling.
-	 * @throws \LogicException If no mock is found for the URL during unit tests.
 	 */
 	public static function download_file( string $url, string $file_path, string $name = '' ): void {
 		$output = App::make( Output::class );
@@ -463,36 +465,74 @@ class RequestBuilder {
 			$output->writeln( "Downloading $url into $file_path..." );
 		}
 
-		$retries = 0;
+		self::delete_abandoned_downloads( dirname( $file_path ), basename( $file_path ) );
 
-		while ( true ) {
-			// Apply rate limiting for downloads
-			self::apply_rate_limit( $url );
+		// In the same directory, so that moving it to $file_path is atomic.
+		$partial_file = $file_path . '.' . bin2hex( random_bytes( 8 ) ) . '.part';
+		$retries      = 0;
 
-			$response = static::attempt_download( $url, $file_path );
-			$delay    = self::download_retry_delay( $response['status'], $response['headers'], $retries );
+		try {
+			while ( true ) {
+				// Apply rate limiting for downloads
+				self::apply_rate_limit( $url );
 
-			if ( $delay === null ) {
-				break;
+				$response = static::attempt_download( $url, $partial_file );
+				$delay    = self::download_retry_delay( $response['status'], $response['headers'], $retries );
+
+				if ( $delay === null ) {
+					break;
+				}
+
+				// Remove the error page before retrying.
+				self::delete_download_file( $partial_file );
+				++$retries;
+
+				$output->writeln( sprintf(
+					'<comment>Download of %s failed with HTTP %d. Waiting %d seconds and retrying (%d/%d)...</comment>',
+					$name !== '' ? $name : self::sanitize_download_url_for_logs( $url ),
+					$response['status'],
+					$delay,
+					$retries,
+					self::MAX_DOWNLOAD_RETRIES
+				) );
+
+				static::wait_before_download_retry( $delay );
 			}
 
-			// Remove the error page before retrying.
-			self::delete_download_file( $file_path );
-			++$retries;
+			self::assert_download_succeeded( $response['status'], $url, $partial_file, $response['effective_url'], $name, $retries + 1 );
 
-			$output->writeln( sprintf(
-				'<comment>Download of %s failed with HTTP %d. Waiting %d seconds and retrying (%d/%d)...</comment>',
-				$name !== '' ? $name : self::sanitize_download_url_for_logs( $url ),
-				$response['status'],
-				$delay,
-				$retries,
-				self::MAX_DOWNLOAD_RETRIES
-			) );
-
-			static::wait_before_download_retry( $delay );
+			// Silenced because a PHP warning ends the process in JSON mode, before the exception and the cleanup.
+			if ( ! @rename( $partial_file, $file_path ) ) { // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
+				throw new \RuntimeException( 'Could not move the downloaded file to: ' . $file_path );
+			}
+		} finally {
+			self::delete_download_file( $partial_file );
 		}
+	}
 
-		self::assert_download_succeeded( $response['status'], $url, $file_path, $response['effective_url'], $name, $retries + 1 );
+	/**
+	 * Deletes the temporary files of downloads that were killed before they could clean up.
+	 *
+	 * Their names end in a random ID and ".part" or ".zip". Only files older than a day are
+	 * deleted, as a newer one may belong to a download that is still running.
+	 *
+	 * @param string $directory   The directory to clean up.
+	 * @param string $name_prefix Only delete files whose name starts with this.
+	 */
+	public static function delete_abandoned_downloads( string $directory, string $name_prefix = '' ): void {
+		$names = is_dir( $directory ) ? scandir( $directory ) : false;
+
+		foreach ( $names === false ? [] : $names as $name ) {
+			if ( ( $name_prefix !== '' && strpos( $name, $name_prefix . '.' ) !== 0 ) || ! preg_match( '/\.[0-9a-f]{16}\.(part|zip)$/', $name ) ) {
+				continue;
+			}
+
+			// Another process may be deleting the same files.
+			$modified = @filemtime( "$directory/$name" ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
+			if ( $modified !== false && $modified < time() - DAY_IN_SECONDS ) {
+				@unlink( "$directory/$name" ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
+			}
+		}
 	}
 
 	/**

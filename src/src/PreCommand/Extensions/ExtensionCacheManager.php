@@ -271,10 +271,10 @@ class ExtensionCacheManager {
 				$this->entrypoint_detector->detect( $extension );
 
 				return;
-			} else {
-				// Invalid cache, remove it
-				unlink( $cache_file );
 			}
+
+			// The cached file is invalid. It is replaced below rather than deleted here,
+			// as another QIT process may have replaced it already.
 		}
 
 		// Download file
@@ -282,25 +282,41 @@ class ExtensionCacheManager {
 			$this->output->writeln( "Downloading {$extension->type} {$extension->slug} from {$extension->source}" );
 		}
 
-		RequestBuilder::download_file( $extension->source, $cache_file, "{$extension->type} {$extension->slug}" );
+		// Validate a private copy before it goes in the cache, so that a bad download never
+		// replaces or deletes a good file cached by another QIT process in the meantime.
+		RequestBuilder::delete_abandoned_downloads( dirname( $cache_file ) );
+		$private_file = $cache_file . '.' . bin2hex( random_bytes( 8 ) ) . '.zip';
 
-		// Validate download
 		try {
-			$this->zipper->validate_zip( $cache_file );
-		} catch ( \Exception $e ) {
-			unlink( $cache_file );
-			throw new \RuntimeException( "Invalid ZIP file downloaded for '{$extension->slug}': " . $e->getMessage() );
-		}
+			RequestBuilder::download_file( $extension->source, $private_file, "{$extension->type} {$extension->slug}" );
 
-		$extension->downloaded_source = $cache_file;
+			// Validate download
+			try {
+				$this->zipper->validate_zip( $private_file );
+			} catch ( \Exception $e ) {
+				throw new \RuntimeException( "Invalid ZIP file downloaded for '{$extension->slug}': " . $e->getMessage() );
+			}
 
-		// Validate artifact integrity
-		try {
-			$this->artifact_validator->validate_extension( $extension );
-		} catch ( \Exception $e ) {
-			// Downloaded artifact is invalid, remove it
-			unlink( $cache_file );
-			throw new \RuntimeException( "Downloaded {$extension->type} artifact failed validation: " . $e->getMessage() );
+			$extension->downloaded_source = $private_file;
+
+			// Validate artifact integrity
+			try {
+				$this->artifact_validator->validate_extension( $extension );
+			} catch ( \Exception $e ) {
+				throw new \RuntimeException( "Downloaded {$extension->type} artifact failed validation: " . $e->getMessage() );
+			}
+
+			// Silenced because a PHP warning ends the process in JSON mode, before the exception and the cleanup.
+			if ( ! @rename( $private_file, $cache_file ) ) { // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
+				throw new \RuntimeException( "Could not cache the downloaded {$extension->type} '{$extension->slug}' at: $cache_file" );
+			}
+
+			$extension->downloaded_source = $cache_file;
+		} finally {
+			if ( file_exists( $private_file ) ) {
+				unlink( $private_file );
+				$extension->downloaded_source = null;
+			}
 		}
 
 		// Detect entrypoint

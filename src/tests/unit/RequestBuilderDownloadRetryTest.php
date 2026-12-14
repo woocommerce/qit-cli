@@ -7,9 +7,12 @@ use QIT_CLI\Cache;
 use QIT_CLI\Config;
 use QIT_CLI\IO\Output;
 use QIT_CLI\PreCommand\Download\TestPackageDownloader;
+use QIT_CLI\PreCommand\Extensions\EntrypointDetector;
 use QIT_CLI\PreCommand\Extensions\ExtensionCacheManager;
 use QIT_CLI\PreCommand\Objects\Extension;
 use QIT_CLI\RequestBuilder;
+use QIT_CLI\Validation\ArtifactValidator;
+use QIT_CLI\Zipper;
 use Symfony\Component\Console\Output\BufferedOutput;
 use Symfony\Component\Console\Output\OutputInterface;
 
@@ -39,6 +42,9 @@ class RequestBuilderDownloadRetryTest extends QITTestCase {
 
 	/** @var array<int> The seconds download() waited before each retry. */
 	private $delays = [];
+
+	/** @var callable|null Called while download() waits before a retry. */
+	private $during_wait;
 
 	/** @var BufferedOutput */
 	private $output;
@@ -151,24 +157,62 @@ class RequestBuilderDownloadRetryTest extends QITTestCase {
 		];
 	}
 
-	public function test_waits_as_long_as_the_final_response_asks(): void {
+	/**
+	 * @dataProvider retry_after_provider
+	 */
+	public function test_waits_as_long_as_the_server_asks( string $header, int $min, int $max ): void {
 		$this->serve( [
-			// The redirect's own Retry-After says nothing about the file it points to.
-			[ 'status' => 302, 'headers' => [ 'Location: /moved', 'Retry-After: 3600' ] ],
-			[ 'status' => 503, 'headers' => [ 'Retry-After: 40' ], 'body' => 'busy' ],
+			[ 'status' => 503, 'headers' => [ $header ], 'body' => 'busy' ],
 			[ 'status' => 200, 'body' => 'zip bytes' ],
 		] );
 
 		$this->download();
 
 		$this->assertCount( 1, $this->delays );
-		$this->assert_between( 40, 45, $this->delays[0] );
+		$this->assert_between( $min, $max, $this->delays[0] );
 		$this->assertSame( 'zip bytes', file_get_contents( $this->target() ) );
+	}
+
+	/**
+	 * @return array<string,array{string,int,int}>
+	 */
+	public function retry_after_provider(): array {
+		return [
+			'seconds'                  => [ 'Retry-After: 40', 40, 45 ],
+			'lower case, as in HTTP/2' => [ 'retry-after: 40', 40, 45 ],
+			'the longest wait allowed' => [ 'Retry-After: 60', 60, 65 ],
+			'a date in the past'       => [ 'Retry-After: Sun, 06 Nov 1994 08:49:37 GMT', 1, 6 ],
+		];
+	}
+
+	public function test_the_retry_after_of_a_redirect_is_ignored(): void {
+		$this->serve( [
+			// It says nothing about the file the redirect points to.
+			[ 'status' => 302, 'headers' => [ 'Location: /moved', 'Retry-After: 3600' ] ],
+			[ 'status' => 503, 'body' => 'busy' ],
+			[ 'status' => 200, 'body' => 'zip bytes' ],
+		] );
+
+		$this->download();
+
+		$this->assertCount( 1, $this->delays );
+		$this->assert_between( 5, 10, $this->delays[0] );
+	}
+
+	public function test_an_unnamed_download_is_reported_without_its_signature(): void {
+		$this->serve( array_fill( 0, 10, [ 'status' => 504, 'body' => 'Gateway Time-out' ] ) );
+
+		$message = $this->download_failure( '' );
+		$notices = $this->output->fetch();
+
+		$this->assertStringContainsString( "Download failed: HTTP 504 for {$this->server_url}/example.zip after 4 attempts", $message );
+		$this->assertStringContainsString( "Download of {$this->server_url}/example.zip failed with HTTP 504", $notices );
+		$this->assertStringNotContainsString( 'secret', $message . $notices );
 	}
 
 	public function test_a_retry_after_beyond_the_limit_fails_right_away(): void {
 		$this->serve( [
-			[ 'status' => 503, 'headers' => [ 'Retry-After: 3600' ], 'body' => 'busy' ],
+			[ 'status' => 503, 'headers' => [ 'Retry-After: 61' ], 'body' => 'busy' ],
 			[ 'status' => 200, 'body' => 'zip bytes' ],
 		] );
 
@@ -177,6 +221,155 @@ class RequestBuilderDownloadRetryTest extends QITTestCase {
 		$this->assertSame( 1, $this->request_count() );
 		$this->assertSame( [], $this->delays );
 		$this->assertStringContainsString( 'HTTP 503', $message );
+	}
+
+	public function test_a_file_that_is_cut_off_fails_without_a_retry(): void {
+		$this->serve( [
+			[ 'status' => 200, 'headers' => [ 'Content-Length: 1000' ], 'body' => 'zip by' ],
+			[ 'status' => 200, 'body' => 'zip bytes' ],
+		] );
+
+		$message = $this->download_failure();
+
+		$this->assertSame( 1, $this->request_count() );
+		$this->assertStringContainsString( 'Curl ', $message );
+		$this->assertSame( [], $this->downloaded_files() );
+	}
+
+	public function test_a_failing_download_keeps_a_file_another_process_put_there(): void {
+		$this->serve( array_fill( 0, 10, [ 'status' => 504, 'body' => 'Gateway Time-out' ] ) );
+		$this->during_wait = function () {
+			file_put_contents( $this->target(), 'from another process' );
+		};
+
+		$this->download_failure();
+
+		$this->assertSame( 4, $this->request_count() );
+		$this->assertSame( 'from another process', file_get_contents( $this->target() ) );
+		$this->assertSame( [ 'download.zip' ], $this->downloaded_files() );
+	}
+
+	public function test_a_successful_download_replaces_the_file_and_leaves_nothing_else(): void {
+		file_put_contents( $this->target(), 'an older and longer file' );
+		$this->serve( [
+			[ 'status' => 504, 'body' => 'Gateway Time-out' ],
+			[ 'status' => 200, 'body' => 'zip bytes' ],
+		] );
+
+		$this->download();
+
+		$this->assertSame( 'zip bytes', file_get_contents( $this->target() ) );
+		$this->assertSame( [ 'download.zip' ], $this->downloaded_files() );
+	}
+
+	public function test_files_of_killed_downloads_are_deleted_after_a_day(): void {
+		$abandoned = [
+			$this->target() . '.0123456789abcdef.part',
+			$this->target() . '.0123456789abcdef.zip',
+			$this->target() . '.0123456789abcdef.zip.fedcba9876543210.part',
+		];
+		$kept      = [
+			// May still be running.
+			$this->target() . '.aaaaaaaaaaaaaaaa.part',
+			// Not ours.
+			$this->target() . '.notes.part',
+			$this->work_dir . '/other.zip.0123456789abcdef.part',
+		];
+		foreach ( array_merge( $abandoned, $kept ) as $file ) {
+			touch( $file, time() - 2 * DAY_IN_SECONDS );
+		}
+		touch( $kept[0], time() - HOUR_IN_SECONDS );
+		$this->serve( [ [ 'status' => 200, 'body' => 'zip bytes' ] ] );
+
+		$this->download();
+
+		foreach ( $abandoned as $file ) {
+			$this->assertFileNotExists( $file );
+		}
+		foreach ( $kept as $file ) {
+			$this->assertFileExists( $file );
+		}
+	}
+
+	public function test_caching_an_extension_deletes_files_of_killed_downloads(): void {
+		App::setVar( 'mock_' . self::WOO_URL, $this->createMinimalPluginZip( 'woocommerce', '11.4.0' ) );
+		$extension = $this->woocommerce();
+		// Cache names change daily, so an abandoned file belongs to a name that is no longer used.
+		$abandoned = dirname( $this->cache_file( $extension ) ) . '/woocommerce-yesterday.zip.0123456789abcdef.zip';
+		touch( $abandoned, time() - 2 * DAY_IN_SECONDS );
+
+		App::make( ExtensionCacheManager::class )->ensure_cached( $extension, $this->work_dir );
+
+		$this->assertFileNotExists( $abandoned );
+		$this->assertFileExists( $extension->downloaded_source );
+	}
+
+	public function test_a_failing_download_keeps_a_cached_zip_replaced_since_it_was_checked(): void {
+		App::setVar( 'mock_' . self::WOO_URL, [ 'status' => 404, 'body' => 'Not found' ] );
+		$extension  = $this->woocommerce();
+		$cache_file = $this->cache_file( $extension );
+		file_put_contents( $cache_file, 'corrupt' );
+
+		$zipper = $this->createMock( Zipper::class );
+		$zipper->method( 'validate_zip' )->willReturnCallback( function () use ( $cache_file ) {
+			file_put_contents( $cache_file, 'from another process' );
+			throw new \RuntimeException( 'rejected' );
+		} );
+		$manager = new ExtensionCacheManager( App::make( Cache::class ), $zipper, $this->output, App::make( EntrypointDetector::class ), $this->createMock( ArtifactValidator::class ) );
+
+		try {
+			$manager->ensure_cached( $extension, $this->work_dir );
+			$this->fail( 'Expected the download to fail.' );
+		} catch ( \RuntimeException $e ) {
+			$this->assertStringContainsString( 'HTTP 404', $e->getMessage() );
+		}
+
+		$this->assertSame( 'from another process', file_get_contents( $cache_file ) );
+	}
+
+	/**
+	 * @dataProvider rejected_extension_provider
+	 */
+	public function test_a_rejected_extension_keeps_the_zip_another_process_cached( string $rejected_by, string $message ): void {
+		App::setVar( 'mock_' . self::WOO_URL, 'a bad download' );
+		$extension  = $this->woocommerce();
+		$cache_file = $this->cache_file( $extension );
+
+		// Another process caches the same extension just before this one rejects its own copy.
+		$reject = function () use ( $cache_file ) {
+			file_put_contents( $cache_file, 'from another process' );
+			throw new \RuntimeException( 'rejected' );
+		};
+		$zipper    = $this->createMock( Zipper::class );
+		$validator = $this->createMock( ArtifactValidator::class );
+		if ( $rejected_by === 'zip' ) {
+			$zipper->method( 'validate_zip' )->willReturnCallback( $reject );
+		} else {
+			$validator->method( 'validate_extension' )->willReturnCallback( $reject );
+		}
+
+		$manager = new ExtensionCacheManager( App::make( Cache::class ), $zipper, $this->output, App::make( EntrypointDetector::class ), $validator );
+
+		try {
+			$manager->ensure_cached( $extension, $this->work_dir );
+			$this->fail( 'Expected the download to be rejected.' );
+		} catch ( \RuntimeException $e ) {
+			$this->assertStringContainsString( $message, $e->getMessage() );
+		}
+
+		$this->assertSame( 'from another process', file_get_contents( $cache_file ) );
+		$this->assertSame( [ basename( $cache_file ) ], array_values( array_diff( scandir( dirname( $cache_file ) ), [ '.', '..' ] ) ) );
+		$this->assertNull( $extension->downloaded_source );
+	}
+
+	/**
+	 * @return array<string,array{string,string}>
+	 */
+	public function rejected_extension_provider(): array {
+		return [
+			'corrupt ZIP'  => [ 'zip', "Invalid ZIP file downloaded for 'woocommerce'" ],
+			'not a plugin' => [ 'artifact', 'Downloaded plugin artifact failed validation' ],
+		];
 	}
 
 	public function test_a_woocommerce_release_zip_recovers(): void {
@@ -192,6 +385,7 @@ class RequestBuilderDownloadRetryTest extends QITTestCase {
 		App::make( ExtensionCacheManager::class )->ensure_cached( $extension, $this->work_dir );
 
 		$this->assertSame( $zip, file_get_contents( $extension->downloaded_source ) );
+		$this->assertSame( 'woocommerce/woocommerce.php', $extension->entrypoint );
 		$this->assertSame( [ 'responses' => [] ], App::getVar( 'mock_' . self::WOO_URL ) );
 	}
 
@@ -221,6 +415,7 @@ class RequestBuilderDownloadRetryTest extends QITTestCase {
 		}
 
 		$this->assertCount( 1, App::getVar( 'mock_' . self::WOO_URL )['responses'] );
+		$this->assertSame( [], glob( $this->work_dir . '/plugin/*' ) );
 	}
 
 	public function test_a_test_package_recovers(): void {
@@ -257,6 +452,13 @@ class RequestBuilderDownloadRetryTest extends QITTestCase {
 		$extension->version = '11.4.0-beta.2';
 
 		return $extension;
+	}
+
+	private function cache_file( Extension $extension ): string {
+		$method = new \ReflectionMethod( ExtensionCacheManager::class, 'make_cache_path' );
+		$method->setAccessible( true );
+
+		return $method->invoke( App::make( ExtensionCacheManager::class ), $extension, $this->work_dir );
 	}
 
 	/**
@@ -298,6 +500,13 @@ class RequestBuilderDownloadRetryTest extends QITTestCase {
 		return file_get_contents( $path );
 	}
 
+	/**
+	 * @return array<string> Every file the download left behind.
+	 */
+	private function downloaded_files(): array {
+		return array_map( 'basename', glob( $this->target() . '*' ) );
+	}
+
 	private function target(): string {
 		return $this->work_dir . '/download.zip';
 	}
@@ -305,10 +514,13 @@ class RequestBuilderDownloadRetryTest extends QITTestCase {
 	/**
 	 * Download from the local server with the real cURL code, recording the waits instead of sleeping.
 	 */
-	private function download(): void {
+	private function download( string $name = 'plugin example' ): void {
 		$builder = new class extends RequestBuilder {
 			/** @var array<int> */
 			public static $delays = [];
+
+			/** @var callable|null */
+			public static $during_wait;
 
 			protected static function attempt_download( string $url, string $file_path ): array {
 				return parent::download_from_network( $url, $file_path );
@@ -316,21 +528,25 @@ class RequestBuilderDownloadRetryTest extends QITTestCase {
 
 			protected static function wait_before_download_retry( int $seconds ): void {
 				self::$delays[] = $seconds;
+				if ( self::$during_wait ) {
+					( self::$during_wait )();
+				}
 			}
 		};
 
-		$builder::$delays = [];
+		$builder::$delays      = [];
+		$builder::$during_wait = $this->during_wait;
 
 		try {
-			$builder::download_file( $this->server_url . '/example.zip?signature=secret', $this->target(), 'plugin example' );
+			$builder::download_file( $this->server_url . '/example.zip?signature=secret', $this->target(), $name );
 		} finally {
 			$this->delays = $builder::$delays;
 		}
 	}
 
-	private function download_failure(): string {
+	private function download_failure( string $name = 'plugin example' ): string {
 		try {
-			$this->download();
+			$this->download( $name );
 		} catch ( \RuntimeException $e ) {
 			return $e->getMessage();
 		}
