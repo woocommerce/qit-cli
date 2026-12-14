@@ -289,19 +289,25 @@ class RequestBuilderDownloadRetryTest extends QITTestCase {
 			$this->target() . '~0123456789abcdef.part',
 			$this->target() . '~0123456789abcdef.zip',
 			$this->target() . '~0123456789abcdef.zip~fedcba9876543210.part',
+			$this->target() . '~0123456789abcdef.dir',
 		];
+		mkdir( $abandoned[3] );
+		touch( $abandoned[3] . '/file' );
 		$kept      = [
 			// May still be running.
 			$this->target() . '~aaaaaaaaaaaaaaaa.part',
+			$this->target() . '~aaaaaaaaaaaaaaaa.dir',
 			// Not ours.
 			$this->target() . '~notes.part',
 			$this->target() . '.0123456789abcdef.zip',
 			$this->work_dir . '/other.zip~0123456789abcdef.part',
 		];
+		mkdir( $kept[1] );
 		foreach ( array_merge( $abandoned, $kept ) as $file ) {
 			touch( $file, time() - 2 * DAY_IN_SECONDS );
 		}
 		touch( $kept[0], time() - HOUR_IN_SECONDS );
+		touch( $kept[1], time() - HOUR_IN_SECONDS );
 		$this->serve( [ [ 'status' => 200, 'body' => 'zip bytes' ] ] );
 
 		$this->download();
@@ -624,6 +630,177 @@ class RequestBuilderDownloadRetryTest extends QITTestCase {
 		$this->assertSame( $good, file_get_contents( $this->package_zip_path() ) );
 	}
 
+	public function test_a_package_failing_validation_keeps_the_one_another_process_prepared(): void {
+		$this->publish_package();
+		App::setVar( 'mock_' . self::PACKAGE_URL, [
+			'responses' => [
+				[ 'status' => 504, 'body' => 'Gateway Time-out' ],
+				[ 'status' => 200, 'body' => $this->createMinimalPluginZip( 'not-a-test-package', '1.0.0' ) ],
+			],
+		] );
+		$directory = $this->prepared_package( 'from another process' );
+
+		try {
+			App::make( TestPackageDownloader::class )->download_single( self::PACKAGE, $this->work_dir );
+			$this->fail( 'Expected the package to be rejected.' );
+		} catch ( \RuntimeException $e ) {
+			$this->assertStringContainsString( 'No qit-test.json found', $e->getMessage() );
+		}
+
+		$this->assertSame( 'from another process', file_get_contents( "$directory/qit-test.json" ) );
+		$this->assertSame( [ $directory ], glob( $this->work_dir . '/packages/*' ) );
+	}
+
+	public function test_a_valid_package_replaces_the_prepared_one(): void {
+		$this->publish_package();
+		App::setVar( 'mock_' . self::PACKAGE_URL, $this->package_zip() );
+		$directory = $this->prepared_package( 'an older package' );
+		touch( "$directory/removed-since.js" );
+		$abandoned = $directory . '~0123456789abcdef.dir';
+		mkdir( $abandoned );
+		touch( $abandoned, time() - 2 * DAY_IN_SECONDS );
+
+		App::make( TestPackageDownloader::class )->download_single( self::PACKAGE, $this->work_dir );
+
+		$this->assertSame( [ '.', '..', 'qit-test.json' ], scandir( $directory ) );
+		$this->assertStringContainsString( 'retry-fixture', file_get_contents( "$directory/qit-test.json" ) );
+		$this->assertSame( [ $directory ], glob( $this->work_dir . '/packages/*' ) );
+	}
+
+	public function test_extracting_over_a_directory_the_user_chose_keeps_their_other_files(): void {
+		App::setVar( 'mock_' . self::PACKAGE_URL, $this->package_zip() );
+		$directory = $this->work_dir . '/woocommerce-retry-fixture-1.0.0';
+		mkdir( $directory );
+		file_put_contents( "$directory/qit-test.json", 'an older package' );
+		touch( "$directory/notes.txt" );
+
+		$this->process_package( null, true );
+
+		$this->assertSame( [ '.', '..', 'notes.txt', 'qit-test.json' ], scandir( $directory ) );
+		$this->assertStringContainsString( 'retry-fixture', file_get_contents( "$directory/qit-test.json" ) );
+		$this->assertSame( [ basename( $directory ) ], $this->package_files() );
+	}
+
+	public function test_shell_scripts_are_executable_in_a_new_and_an_existing_directory(): void {
+		App::setVar( 'mock_' . self::PACKAGE_URL, $this->package_zip( [ 'bin/setup.sh' => '#!/bin/sh' ] ) );
+		$script = $this->work_dir . '/woocommerce-retry-fixture-1.0.0/bin/setup.sh';
+
+		$this->process_package( null, true );
+		clearstatcache();
+		$this->assertSame( 0755, fileperms( $script ) & 0777 );
+
+		chmod( $script, 0644 );
+		$this->process_package( null, true );
+		clearstatcache();
+		$this->assertSame( 0755, fileperms( $script ) & 0777 );
+	}
+
+	public function test_a_rejected_package_leaves_nothing_in_a_directory_the_user_chose(): void {
+		App::setVar( 'mock_' . self::PACKAGE_URL, $this->createMinimalPluginZip( 'not-a-test-package', '1.0.0' ) );
+
+		try {
+			$this->process_package( null, true );
+			$this->fail( 'Expected the package to be rejected.' );
+		} catch ( \RuntimeException $e ) {
+			$this->assertStringContainsString( 'No qit-test.json found', $e->getMessage() );
+		}
+
+		$this->assertSame( [], $this->package_files() );
+	}
+
+	public function test_a_package_that_cannot_be_moved_keeps_the_prepared_one(): void {
+		$this->publish_package();
+		App::setVar( 'mock_' . self::PACKAGE_URL, $this->package_zip() );
+		$directory = $this->prepared_package( 'from another process' );
+		// Loses the extracted package in the last step before the move, so that the move fails.
+		$downloader = new class( App::make( Cache::class ), App::make( Zipper::class ), $this->output, new TestPackageManifestParser(), App::make( ArtifactValidator::class ) ) extends TestPackageDownloader {
+			protected function set_shell_script_permissions( string $package_dir ): void {
+				unlink( "$package_dir/qit-test.json" );
+				rmdir( $package_dir );
+			}
+		};
+
+		try {
+			$downloader->download_single( self::PACKAGE, $this->work_dir );
+			$this->fail( 'Expected the package not to be moved.' );
+		} catch ( \RuntimeException $e ) {
+			$this->assertStringContainsString( "Could not move the extracted package to: $directory", $e->getMessage() );
+		}
+
+		$this->assertSame( 'from another process', file_get_contents( "$directory/qit-test.json" ) );
+		$this->assertSame( [ $directory ], glob( $this->work_dir . '/packages/*' ) );
+	}
+
+	public function test_a_leftover_that_cannot_be_deleted_does_not_stop_the_download(): void {
+		if ( function_exists( 'posix_geteuid' ) && posix_geteuid() === 0 ) {
+			$this->markTestSkipped( 'root can delete any directory.' );
+		}
+		App::setVar( 'mock_' . self::PACKAGE_URL, $this->package_zip() );
+		$abandoned = $this->work_dir . '/woocommerce-retry-fixture-1.0.0~0123456789abcdef.dir';
+		mkdir( $abandoned );
+		touch( $abandoned, time() - 2 * DAY_IN_SECONDS );
+		chmod( $abandoned, 0000 );
+
+		try {
+			$this->process_package( null, true );
+			$this->assertFileExists( $this->work_dir . '/woocommerce-retry-fixture-1.0.0/qit-test.json' );
+		} finally {
+			// Symfony renames a directory to ".!" and a random ID before it deletes it.
+			foreach ( array_merge( [ $abandoned ], glob( $this->work_dir . '/.!*' ) ) as $directory ) {
+				if ( is_dir( $directory ) ) {
+					chmod( $directory, 0755 );
+				}
+			}
+		}
+	}
+
+	public function test_a_file_where_the_package_should_go_is_reported_and_kept(): void {
+		App::setVar( 'mock_' . self::PACKAGE_URL, $this->package_zip() );
+		$path = $this->work_dir . '/woocommerce-retry-fixture-1.0.0';
+		file_put_contents( $path, 'saved by the user' );
+
+		try {
+			$this->process_package( null, true );
+			$this->fail( 'Expected the package not to be moved.' );
+		} catch ( \RuntimeException $e ) {
+			$this->assertStringContainsString( "Could not move the extracted package to: $path", $e->getMessage() );
+		}
+
+		$this->assertSame( 'saved by the user', file_get_contents( $path ) );
+		$this->assertSame( [ basename( $path ) ], $this->package_files() );
+	}
+
+	public function test_a_package_that_does_not_extract_over_an_existing_directory_is_reported(): void {
+		App::setVar( 'mock_' . self::PACKAGE_URL, $this->package_zip() );
+		$directory = $this->work_dir . '/woocommerce-retry-fixture-1.0.0';
+		mkdir( $directory );
+		// extract_zip() does not report files it cannot write, such as in a read-only directory.
+		$zipper = $this->createMock( Zipper::class );
+		$zipper->method( 'extract_zip' )->willReturnCallback( function ( string $zip_file, string $to ) use ( $directory ) {
+			if ( $to !== $directory ) {
+				mkdir( $to );
+				touch( "$to/qit-test.json" );
+			}
+		} );
+		$downloader = new TestPackageDownloader( App::make( Cache::class ), $zipper, $this->output, new TestPackageManifestParser(), App::make( ArtifactValidator::class ) );
+
+		$this->expectException( \RuntimeException::class );
+		$this->expectExceptionMessage( 'No qit-test.json found' );
+
+		$this->process_package( null, true, true, $downloader );
+	}
+
+	/**
+	 * Put a package where the cached flow keeps it, as another QIT process would.
+	 */
+	private function prepared_package( string $manifest ): string {
+		$directory = $this->work_dir . '/packages/' . md5( self::PACKAGE );
+		mkdir( $directory, 0755, true );
+		file_put_contents( "$directory/qit-test.json", $manifest );
+
+		return $directory;
+	}
+
 	/**
 	 * Download the package as "qit package:download --force" does.
 	 *
@@ -680,7 +857,10 @@ class RequestBuilderDownloadRetryTest extends QITTestCase {
 		], 30 );
 	}
 
-	private function package_zip(): string {
+	/**
+	 * @param array<string,string> $files More files to add, by path.
+	 */
+	private function package_zip( array $files = [] ): string {
 		$path = $this->work_dir . '/fixture.zip';
 		$zip  = new \ZipArchive();
 		$this->assertTrue( $zip->open( $path, \ZipArchive::CREATE | \ZipArchive::OVERWRITE ) );
@@ -696,6 +876,9 @@ class RequestBuilderDownloadRetryTest extends QITTestCase {
 				],
 			],
 		] ) );
+		foreach ( $files as $name => $content ) {
+			$zip->addFromString( $name, $content );
+		}
 		$zip->close();
 
 		return file_get_contents( $path );

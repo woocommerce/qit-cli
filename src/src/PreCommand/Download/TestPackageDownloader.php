@@ -1105,6 +1105,24 @@ class TestPackageDownloader {
 			return;
 		}
 
+		// For safety, only delete directories we recognize
+		if ( ! $this->is_safe_to_delete( $dir ) ) {
+			// Log warning but don't throw - this is cleanup code
+			if ( $this->output->isVerbose() ) {
+				$this->output->writeln( "<comment>Warning: Skipping deletion of unexpected directory: $dir</comment>" );
+			}
+			return;
+		}
+
+		// Use Symfony Filesystem which properly handles symlinks
+		$filesystem = new Filesystem();
+		$filesystem->remove( $dir );
+	}
+
+	/**
+	 * Whether a directory is one that QIT created for itself, rather than one the user chose.
+	 */
+	private function is_safe_to_delete( string $dir ): bool {
 		// Normalize the directory path
 		$normalized_dir = rtrim( $dir, '/' );
 
@@ -1130,18 +1148,7 @@ class TestPackageDownloader {
 			$is_safe = true;
 		}
 
-		// For safety, only delete directories we recognize
-		if ( ! $is_safe ) {
-			// Log warning but don't throw - this is cleanup code
-			if ( $this->output->isVerbose() ) {
-				$this->output->writeln( "<comment>Warning: Skipping deletion of unexpected directory: $dir</comment>" );
-			}
-			return;
-		}
-
-		// Use Symfony Filesystem which properly handles symlinks
-		$filesystem = new Filesystem();
-		$filesystem->remove( $dir );
+		return $is_safe;
 	}
 
 	/**
@@ -1172,6 +1179,11 @@ class TestPackageDownloader {
 		// Download the package
 		$zip_file = $this->make_private_zip_path( $target_dir . '.zip' );
 
+		// Extract next to the target directory first, so that a package that fails validation
+		// never replaces or deletes a good one prepared by another QIT process in the meantime.
+		RequestBuilder::delete_abandoned_downloads( dirname( $target_dir ), basename( $target_dir ) );
+		$private_dir = RequestBuilder::make_temporary_path( $target_dir, 'dir' );
+
 		try {
 			if ( ! $this->output->isQuiet() ) {
 				$this->output->writeln( "Downloading package: $reference" );
@@ -1182,11 +1194,6 @@ class TestPackageDownloader {
 			// Validate the ZIP file
 			$this->zipper->validate_zip( $zip_file );
 
-			// Clean existing directory if it exists
-			if ( is_dir( $target_dir ) ) {
-				$this->recursive_rmdir( $target_dir );
-			}
-
 			// Allow extraction into parent directory
 			$parent_dir = dirname( $target_dir );
 			if ( is_dir( $parent_dir ) ) {
@@ -1194,17 +1201,20 @@ class TestPackageDownloader {
 			}
 
 			// Extract the package
-			$this->zipper->extract_zip( $zip_file, $target_dir );
-			unset( self::$playwright_checked_dirs[ $this->resolve_package_dir( $target_dir ) ] );
+			$this->zipper->extract_zip( $zip_file, $private_dir );
 
 			// Validate test package artifact integrity
 			try {
-				$this->artifact_validator->validate_test_package( $target_dir, $reference );
+				$this->artifact_validator->validate_test_package( $private_dir, $reference );
 			} catch ( \Exception $e ) {
-				// Invalid artifact, clean up
-				$this->recursive_rmdir( $target_dir );
 				throw new \RuntimeException( 'Downloaded test package artifact failed validation: ' . $e->getMessage() );
 			}
+
+			// Make all shell scripts executable
+			$this->set_shell_script_permissions( $private_dir );
+
+			$this->publish_package( $private_dir, $zip_file, $target_dir, $reference );
+			unset( self::$playwright_checked_dirs[ $this->resolve_package_dir( $target_dir ) ] );
 
 			if ( ! $cleanup_zip ) {
 				$this->publish_zip( $zip_file, $target_dir . '.zip' );
@@ -1213,10 +1223,8 @@ class TestPackageDownloader {
 			if ( file_exists( $zip_file ) ) {
 				unlink( $zip_file );
 			}
+			RequestBuilder::delete_temporary_path( $private_dir );
 		}
-
-		// Make all shell scripts executable
-		$this->set_shell_script_permissions( $target_dir );
 
 		// Install npm dependencies if requested and package.json exists
 		if ( $install_deps && file_exists( $target_dir . '/package.json' ) ) {
@@ -1247,13 +1255,50 @@ class TestPackageDownloader {
 
 	/**
 	 * A temporary path, next to $path, to download a ZIP to. The ZIP is moved to $path only
-	 * once it is verified, so that a bad download never replaces or deletes a good ZIP saved
-	 * there by another QIT process in the meantime.
+	 * once it has passed its checks, so that a bad download never replaces or deletes a good
+	 * ZIP saved there by another QIT process in the meantime.
 	 */
 	private function make_private_zip_path( string $path ): string {
 		RequestBuilder::delete_abandoned_downloads( dirname( $path ), basename( $path ) );
 
 		return RequestBuilder::make_temporary_path( $path, 'zip' );
+	}
+
+	/**
+	 * Put a validated package in its final directory.
+	 *
+	 * @throws \RuntimeException If the package cannot be put there.
+	 */
+	private function publish_package( string $private_dir, string $zip_file, string $target_dir, string $reference ): void {
+		// A directory the user chose may hold other files of theirs, so extract over it.
+		if ( is_dir( $target_dir ) && ! $this->is_safe_to_delete( $target_dir ) ) {
+			$this->zipper->extract_zip( $zip_file, $target_dir );
+			$this->artifact_validator->validate_test_package( $target_dir, $reference );
+			$this->set_shell_script_permissions( $target_dir );
+
+			return;
+		}
+
+		// Move an existing package aside instead of deleting it first, as another QIT process may be
+		// reading it. That process may also put its own copy there in between, so try a few times.
+		for ( $attempt = 1; $attempt <= 3; $attempt++ ) {
+			$old_dir   = RequestBuilder::make_temporary_path( $target_dir, 'dir' );
+			$moved     = is_dir( $target_dir ) && @rename( $target_dir, $old_dir ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
+			$published = @rename( $private_dir, $target_dir ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
+
+			if ( ! $published && $moved ) {
+				// Put it back, unless another process has filled the gap.
+				@rename( $old_dir, $target_dir ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
+			}
+
+			RequestBuilder::delete_temporary_path( $old_dir );
+
+			if ( $published ) {
+				return;
+			}
+		}
+
+		throw new \RuntimeException( "Could not move the extracted package to: $target_dir" );
 	}
 
 	/**

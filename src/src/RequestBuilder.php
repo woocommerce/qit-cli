@@ -6,6 +6,7 @@ use Composer\CaBundle\CaBundle;
 use QIT_CLI\Exceptions\DoingAutocompleteException;
 use QIT_CLI\Exceptions\NetworkErrorException;
 use QIT_CLI\IO\Output;
+use Symfony\Component\Filesystem\Filesystem;
 use Symfony\Component\Console\Output\OutputInterface;
 
 class RequestBuilder {
@@ -517,10 +518,26 @@ class RequestBuilder {
 	 * one. delete_abandoned_downloads() relies on that to never delete a saved file.
 	 *
 	 * @param string $path      The final path.
-	 * @param string $extension The extension of the temporary path: "part" or "zip".
+	 * @param string $extension The extension of the temporary path: "part", "zip" or "dir" for a directory.
 	 */
 	public static function make_temporary_path( string $path, string $extension ): string {
 		return $path . '~' . bin2hex( random_bytes( 8 ) ) . '.' . $extension;
+	}
+
+	/**
+	 * Deletes a temporary file or directory, if there is one.
+	 *
+	 * Never throws: failing to clean up must not hide an earlier error or fail a download that
+	 * worked, and another process may be deleting the same path.
+	 *
+	 * @param string $path A path from make_temporary_path().
+	 */
+	public static function delete_temporary_path( string $path ): void {
+		try {
+			( new Filesystem() )->remove( $path );
+		} catch ( \RuntimeException $e ) {
+			return;
+		}
 	}
 
 	/**
@@ -531,11 +548,11 @@ class RequestBuilder {
 	 * is still running.
 	 *
 	 * @param string $directory The directory to clean up.
-	 * @param string $name      Only clean up after downloads of the file with this name.
+	 * @param string $name      Only clean up after downloads of the file or directory with this name.
 	 */
 	public static function delete_abandoned_downloads( string $directory, string $name = '' ): void {
-		$names   = is_dir( $directory ) ? scandir( $directory ) : false;
-		$pattern = '/^' . ( $name !== '' ? preg_quote( $name, '/' ) : '.*' ) . '(~[0-9a-f]{16}\.(part|zip))+$/';
+		$names   = is_dir( $directory ) ? @scandir( $directory ) : false; // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
+		$pattern = '/^' . ( $name !== '' ? preg_quote( $name, '/' ) : '.*' ) . '(~[0-9a-f]{16}\.(part|zip|dir))+$/';
 
 		foreach ( $names === false ? [] : $names as $candidate ) {
 			if ( ! preg_match( $pattern, $candidate ) ) {
@@ -545,7 +562,7 @@ class RequestBuilder {
 			// Another process may be deleting the same files.
 			$modified = @filemtime( "$directory/$candidate" ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
 			if ( $modified !== false && $modified < time() - DAY_IN_SECONDS ) {
-				@unlink( "$directory/$candidate" ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
+				self::delete_temporary_path( "$directory/$candidate" );
 			}
 		}
 	}
