@@ -223,6 +223,27 @@ class RequestBuilderDownloadRetryTest extends QITTestCase {
 		$this->assertStringContainsString( 'HTTP 503', $message );
 	}
 
+	public function test_a_gateway_error_that_is_cut_off_is_retried(): void {
+		$this->serve( [
+			[ 'status' => 503, 'headers' => [ 'Content-Length: 1000' ], 'body' => 'busy' ],
+			[ 'status' => 200, 'body' => 'zip bytes' ],
+		] );
+
+		$this->download();
+
+		$this->assertSame( 2, $this->request_count() );
+		$this->assertSame( 'zip bytes', file_get_contents( $this->target() ) );
+	}
+
+	public function test_a_gateway_error_that_keeps_being_cut_off_is_reported_by_its_status(): void {
+		$this->serve( array_fill( 0, 10, [ 'status' => 503, 'headers' => [ 'Content-Length: 1000' ], 'body' => 'busy' ] ) );
+
+		$message = $this->download_failure();
+
+		$this->assertSame( 4, $this->request_count() );
+		$this->assertStringContainsString( 'HTTP 503', $message );
+	}
+
 	public function test_a_file_that_is_cut_off_fails_without_a_retry(): void {
 		$this->serve( [
 			[ 'status' => 200, 'headers' => [ 'Content-Length: 1000' ], 'body' => 'zip by' ],

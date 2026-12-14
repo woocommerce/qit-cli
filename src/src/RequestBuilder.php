@@ -733,7 +733,9 @@ class RequestBuilder {
 		$effective_url = curl_getinfo( $curl, CURLINFO_EFFECTIVE_URL );
 		fclose( $fp );
 
-		if ( $curl_error ) {
+		// A gateway that fails can also cut off its own error page. The status is what matters
+		// then, so return it for download_file() to retry or report.
+		if ( $curl_error && ! in_array( $http_code, self::DOWNLOAD_RETRY_STATUS_CODES, true ) ) {
 			// Delete the potentially partially written file.
 			self::delete_download_file( $file_path );
 			throw new \RuntimeException( 'Curl ' . $curl_error );
