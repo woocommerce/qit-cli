@@ -82,6 +82,26 @@ class RunOutcomeTest extends TestCase {
 		$this->assert_outcome( $outcome, 'configuration', 'invalid_configuration', null, 'safe' );
 	}
 
+	public function test_a_package_error_is_a_configuration_failure_in_a_wrapped_message(): void {
+		$outcome = $this->recording( RunOutcome::STAGE_ENVIRONMENT );
+		$outcome->note_configuration_failure( 'Invalid JSON in /work/pkg/qit-test.json: Syntax error' );
+
+		$outcome->fail( new \RuntimeException( 'Output: {"message":"Invalid JSON in \\/work\\/pkg\\/qit-test.json: Syntax error"}' ) );
+
+		$this->assertSame( [ 'configuration', 'invalid_configuration' ], [ $outcome->to_array()['stage'], $outcome->to_array()['error_code'] ] );
+	}
+
+	public function test_a_package_error_of_an_earlier_run_is_forgotten(): void {
+		$outcome = $this->recording( RunOutcome::STAGE_ENVIRONMENT );
+		$outcome->note_configuration_failure( 'Invalid JSON in qit-test.json' );
+		$outcome->begin();
+		$outcome->enter( RunOutcome::STAGE_ENVIRONMENT );
+
+		$outcome->fail( new \RuntimeException( 'Invalid JSON in qit-test.json' ) );
+
+		$this->assertSame( 'environment_failed', $outcome->to_array()['error_code'] );
+	}
+
 	public function test_a_failed_download_is_recognised_in_a_wrapped_message(): void {
 		$outcome = $this->recording( RunOutcome::STAGE_ENVIRONMENT );
 		$outcome->note_network_failure( 'Download failed: HTTP 504 for a', 504, true );

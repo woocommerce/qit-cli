@@ -19,6 +19,7 @@ use QIT_CLI\IO\Output;
 use QIT_CLI\ManagerSync;
 use QIT_CLI\PreCommand\Download\TestPackageDownloader;
 use QIT_CLI\RequestBuilder;
+use QIT_CLI\PreCommand\Configuration\Parser\TestPackageManifestParser;
 use QIT_CLI\RunOutcome;
 use Symfony\Component\Console\Application;
 use Symfony\Component\Console\Command\Command;
@@ -108,6 +109,31 @@ class RunOutcomeReportingTest extends QITTestCase {
 		$this->assertArrayNotHasKey( 'test_run_id', $run );
 		$this->assertSame( 'woocommerce/core-e2e-tests:11.1', $run['test_package_selection']['id'] );
 		$this->assertSame( 'installed_version_unknown', $run['test_package_selection']['reason'] );
+	}
+
+	/**
+	 * env:up loads the packages. Its error reaches run:e2e as the message of another exception.
+	 *
+	 * @testWith ["{\"package\": \"acme/broken\"", true]
+	 *           ["{\"package\": \"acme/broken\", \"test_type\": \"no-such-type\"}", true]
+	 *           ["{\"package\": \"acme/broken\"", false]
+	 */
+	public function test_a_package_with_malformed_metadata( string $manifest, bool $as_json ): void {
+		$package = $this->artifacts_dir . '/broken-package';
+		mkdir( $package );
+		file_put_contents( $package . '/qit-test.json', $manifest );
+
+		[ $exit_code ] = $this->run_command( function () use ( $package, $as_json ): EnvInfo {
+			try {
+				App::make( TestPackageManifestParser::class )->parse( $package );
+			} catch ( \Exception $e ) {
+				throw new \RuntimeException( $as_json ? 'Environment configuration is invalid. Output: ' . json_encode( [ 'error' => true, 'message' => $e->getMessage() ] ) : $e->getMessage() );
+			}
+			$this->fail( 'The manifest is not valid.' );
+		} );
+
+		$this->assertSame( Command::FAILURE, $exit_code );
+		$this->assert_outcome( App::make( RunOutcome::class )->add_to( [] ), 'configuration', 'invalid_configuration', null, 'safe' );
 	}
 
 	public function test_a_lost_answer_to_the_submission(): void {

@@ -144,13 +144,19 @@ class TestPackageManifestParser {
 
 		$this->root_path = dirname( $file_path );
 
-		// Load and validate JSON
-		$config = $this->load_and_validate_json( $file_path );
+		try {
+			// Load and validate JSON
+			$config = $this->load_and_validate_json( $file_path );
 
-		// Apply business logic
-		$config = $this->apply_business_logic( $config );
+			// Apply business logic
+			$config = $this->apply_business_logic( $config );
 
-		return new TestPackageManifest( $config );
+			return new TestPackageManifest( $config );
+		} catch ( \RuntimeException | \InvalidArgumentException $e ) {
+			\QIT_CLI\App::make( \QIT_CLI\RunOutcome::class )->note_configuration_failure( $e->getMessage() );
+
+			throw $e;
+		}
 	}
 
 	/**

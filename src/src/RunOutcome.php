@@ -63,6 +63,9 @@ class RunOutcome {
 	/** @var array<int,array{message: string, http_status: int|null, download: bool}> */
 	private $network_failures = [];
 
+	/** @var array<int,string> Errors in a test package's own configuration, seen during this run. */
+	private $configuration_failures = [];
+
 	/** @var bool Whether the tests run on QIT instead of on this machine. */
 	private $remote = false;
 
@@ -71,18 +74,19 @@ class RunOutcome {
 
 	/** Start recording a test run. */
 	public function begin( bool $remote = false ): void {
-		$this->active           = true;
-		$this->remote           = $remote;
-		$this->details          = [];
-		$this->stage            = self::STAGE_CONFIGURATION;
-		$this->test_run_id      = null;
-		$this->unconfirmed      = false;
-		$this->requested        = false;
-		$this->answered         = false;
-		$this->failure          = null;
-		$this->report_available = false;
-		$this->versions         = [];
-		$this->network_failures = [];
+		$this->active                 = true;
+		$this->remote                 = $remote;
+		$this->details                = [];
+		$this->stage                  = self::STAGE_CONFIGURATION;
+		$this->test_run_id            = null;
+		$this->unconfirmed            = false;
+		$this->requested              = false;
+		$this->answered               = false;
+		$this->failure                = null;
+		$this->report_available       = false;
+		$this->versions               = [];
+		$this->network_failures       = [];
+		$this->configuration_failures = [];
 	}
 
 	/** Forget the recording. The command turned out not to run a test. */
@@ -121,6 +125,16 @@ class RunOutcome {
 				'http_status' => self::http_error( $http_status ),
 				'download'    => $download,
 			];
+		}
+	}
+
+	/**
+	 * A test package's configuration is not valid. The error can reach the command as the message
+	 * of another exception, for example when the environment that loads the package fails.
+	 */
+	public function note_configuration_failure( string $message ): void {
+		if ( $this->active && trim( $message ) !== '' ) {
+			$this->configuration_failures[] = trim( $message );
 		}
 	}
 
@@ -167,6 +181,12 @@ class RunOutcome {
 
 		if ( $network !== null && $network['download'] ) {
 			$this->record( self::STAGE_DOWNLOAD, 'download_failed', $status );
+
+			return;
+		}
+
+		if ( ! $this->requested && $error !== null && $this->is_configuration_failure( $error->getMessage() ) ) {
+			$this->record( self::STAGE_CONFIGURATION, 'invalid_configuration', null );
 
 			return;
 		}
@@ -319,6 +339,18 @@ class RunOutcome {
 		}
 
 		return null;
+	}
+
+	private function is_configuration_failure( string $message ): bool {
+		foreach ( $this->configuration_failures as $failure ) {
+			// Also inside the JSON output of a command, which escapes slashes and quotes.
+			$encoded = substr( (string) json_encode( $failure ), 1, -1 );
+			if ( strpos( $message, $failure ) !== false || ( $encoded !== '' && strpos( $message, $encoded ) !== false ) ) {
+				return true;
+			}
+		}
+
+		return false;
 	}
 
 	private static function http_error( ?int $status ): ?int {
