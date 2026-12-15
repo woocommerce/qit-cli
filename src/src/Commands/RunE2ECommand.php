@@ -53,8 +53,8 @@ class RunE2ECommand extends QITCommand {
 	/** @var TestPackageSelection|null Set by the commands that choose a test package for the WooCommerce version. */
 	protected ?TestPackageSelection $test_package_selection = null;
 
-	/** @var string|null The WooCommerce version read from the environment, once it was needed. */
-	private ?string $installed_woocommerce_version = null;
+	/** @var array<string, string> The WooCommerce version read from each environment, once it was needed. */
+	private array $installed_woocommerce_versions = [];
 
 	protected static $defaultName = 'run:e2e'; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.PropertyNotSnakeCase
 
@@ -817,7 +817,9 @@ class RunE2ECommand extends QITCommand {
 			return $recorded;
 		}
 
-		if ( $this->installed_woocommerce_version === null ) {
+		// By environment: a command object can run more than once.
+		$env_id = $env_info->env_id ?? '';
+		if ( ! isset( $this->installed_woocommerce_versions[ $env_id ] ) ) {
 			try {
 				$version = trim( App::make( Docker::class )->run_inside_docker(
 					$env_info,
@@ -830,10 +832,10 @@ class RunE2ECommand extends QITCommand {
 				$version = '';
 			}
 
-			$this->installed_woocommerce_version = $version;
+			$this->installed_woocommerce_versions[ $env_id ] = $version;
 		}
 
-		return $this->installed_woocommerce_version;
+		return $this->installed_woocommerce_versions[ $env_id ];
 	}
 
 	private function append_plugin_activation_failures_to_debug_log( E2EEnvInfo $env_info, string $debug_log_path ): void {

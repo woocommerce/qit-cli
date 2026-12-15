@@ -38,10 +38,11 @@ class ExposedRunWooE2ETestCommand extends RunWooE2ETestCommand {
 	 *
 	 * @return mixed
 	 */
-	public function report_for_test( QITInput $input, OutputInterface $output, string $installed, $result = [] ) {
+	public function report_for_test( QITInput $input, OutputInterface $output, string $installed, $result = [], string $env_id = 'qitenv1' ) {
 		$this->select_test_package( $input, $output );
 
 		$env_info                      = new E2EEnvInfo();
+		$env_info->env_id              = $env_id;
 		$env_info->woocommerce_version = $installed;
 
 		return $this->with_test_package_selection( $result, $env_info );
@@ -50,6 +51,7 @@ class ExposedRunWooE2ETestCommand extends RunWooE2ETestCommand {
 	/** @return mixed */
 	public function report_again( string $installed ) {
 		$env_info                      = new E2EEnvInfo();
+		$env_info->env_id              = 'qitenv1';
 		$env_info->woocommerce_version = $installed;
 
 		return $this->with_test_package_selection( [], $env_info );
@@ -861,6 +863,21 @@ class RunWooE2ETestPackageSelectionTest extends \QIT_CLI_Tests\QITTestCase {
 			'a release candidate'            => [ '11.2.0-rc.1', '11.2', 'match', null, '11.2.0-rc.1' ],
 			'an answer that is no version'   => [ 'Error: The plugin could not be found.', '11.1', 'unknown', 'installed_version_unknown', null ],
 		];
+	}
+
+	public function test_reads_the_version_again_for_another_environment(): void {
+		$this->given_published( [ '11.1', '11.2' ] );
+		$this->set_sync_key( 'versions', [ 'woocommerce' => [ 'stable' => '11.1.2' ] ] );
+		$docker = $this->createMock( Docker::class );
+		$docker->expects( $this->exactly( 2 ) )->method( 'run_inside_docker' )->willReturnOnConsecutiveCalls( '11.1.2', '11.2.0' );
+		App::singleton( Docker::class, $docker );
+
+		$command = App::make( ExposedRunWooE2ETestCommand::class );
+		$first   = $command->report_for_test( $this->input_for( [ '--woocommerce_version' => 'stable' ] ), new NullOutput(), 'stable', [], 'qitenvfirst' );
+		$second  = $command->report_for_test( $this->input_for( [ '--woocommerce_version' => 'stable' ] ), new NullOutput(), 'stable', [], 'qitenvsecond' );
+
+		$this->assertSame( [ 'match', '11.1.2' ], [ $first['test_package_selection']['coverage'], $first['test_package_selection']['installed_woocommerce_version'] ] );
+		$this->assertSame( [ 'fallback', '11.2.0' ], [ $second['test_package_selection']['coverage'], $second['test_package_selection']['installed_woocommerce_version'] ] );
 	}
 
 	public function test_does_not_ask_wordpress_when_the_version_is_known(): void {
