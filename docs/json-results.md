@@ -62,13 +62,13 @@ New values can be added. Treat a value you do not know as `unknown`.
 |---|---|
 | `requested_woocommerce_version` | What you asked for, such as `11.0.1`, `stable` or `rc`. `null` if you named no version, or if WooCommerce came as an artifact. |
 | `resolved_woocommerce_version` | The version it stood for when the package was chosen. `null` if it was not known, for example for `nightly`. |
-| `installed_woocommerce_version` | The version the environment installed. `null` if it is not known, which is always so for `rc` and `nightly`. |
+| `installed_woocommerce_version` | The version the environment installed. If you asked for `stable` or `rc` and the package matched, QIT reads it from WordPress. `null` if it is not known, which is always so for `nightly`. |
 
 ## Packages
 
 `id` is the package that `coverage` describes, and `name` and `tag` are its two parts. `tag` is `null` if the package has none, such as a local directory. All three are `null` if you named more than one package.
 
-`other_packages` lists any other test packages in the same run, such as those in the `test_packages` of a `qit.json` profile. `coverage` says nothing about them, but they count towards the result of the run.
+`other_packages` lists any other test packages in the same run, such as those in the `test_packages` of a `qit.json` profile, or a `qit-test.json` in the working directory. `coverage` says nothing about them, but they count towards the result of the run.
 
 ## Example: require a match
 
