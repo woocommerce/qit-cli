@@ -142,7 +142,13 @@ class RemoteTestRunner {
 				->request();
 		} catch ( \Throwable $e ) {
 			$outcome->fail( $e );
-			$output->writeln( "<error>{$e->getMessage()}</error>" );
+
+			if ( $input->getOption( 'json' ) ) {
+				// The error as a string: it can be empty, or JSON of its own that would pass for the result.
+				$output->write( json_encode( $outcome->add_to( [ 'error' => $e->getMessage() ] ), JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES ) );
+			} else {
+				$output->writeln( "<error>{$e->getMessage()}</error>" );
+			}
 
 			return Command::FAILURE;
 		}

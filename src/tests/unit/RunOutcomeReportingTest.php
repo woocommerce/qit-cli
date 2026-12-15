@@ -311,6 +311,22 @@ class RunOutcomeReportingTest extends QITTestCase {
 		$this->assert_outcome( App::make( RunOutcome::class )->add_to( [] ), 'submission', 'submission_rejected', 403, 'safe' );
 	}
 
+	/**
+	 * @testWith ["", 502]
+	 *           ["{\"error\":\"Bad gateway\"}", 502]
+	 *           ["Not allowed", 403]
+	 */
+	public function test_a_failed_remote_submission_prints_its_outcome( string $message, int $status ): void {
+		App::setVar( 'mock_' . get_manager_url() . '/wp-json/cd/v1/enqueue-security', NetworkErrorException::from_response( $message, $status, 0 ) );
+
+		[ $exit_code, $result ] = $this->run_remote( null );
+
+		$this->assertSame( Command::FAILURE, $exit_code );
+		$this->assertSame( $message, $result['error'] );
+		$this->assertSame( App::make( RunOutcome::class )->to_array(), $result['outcome'] );
+		$this->assertSame( $status === 403 ? 'safe' : 'unconfirmed', $result['outcome']['retry'] );
+	}
+
 	public function test_a_remote_submission_without_an_answer_is_not_the_last_local_run(): void {
 		App::setVar( 'mock_' . get_manager_url() . '/wp-json/cd/v1/enqueue-activation', 'exception: Operation timed out' );
 		file_put_contents( Config::get_qit_dir() . '/last-run.json', '{"status":"passed"}' );
