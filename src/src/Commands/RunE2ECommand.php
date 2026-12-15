@@ -663,14 +663,7 @@ class RunE2ECommand extends QITCommand {
 			// Merge CTRF artifacts (including orchestrator.json)
 			$this->result_collector->merge_ctrf( $artifacts_dir, $io, $orchestrator );
 
-			// Read merged CTRF report to get accurate test counts
-			$ctrf_report_path = $artifacts_dir . '/final/ctrf/ctrf-report.json';
-			if ( file_exists( $ctrf_report_path ) ) {
-				$ctrf_data = json_decode( file_get_contents( $ctrf_report_path ), true );
-				if ( isset( $ctrf_data['results']['summary'] ) ) {
-					$orchestrator->update_test_stats( $ctrf_data['results']['summary'] );
-				}
-			}
+			$this->read_merged_ctrf( $artifacts_dir, $orchestrator );
 
 			// Merge blob reports into HTML
 			$this->result_collector->merge_blob( $artifacts_dir, $io, $orchestrator );
@@ -1163,6 +1156,51 @@ class RunE2ECommand extends QITCommand {
 		}
 
 		$this->write_run_info( $this->with_run_details( $run_info, $env_info ) );
+	}
+
+	/** Read the test counts from the merged CTRF report, and tell the outcome about failures other than setup. */
+	protected function read_merged_ctrf( string $artifacts_dir, \QIT_CLI\Environment\PackageOrchestrator $orchestrator ): void {
+		$ctrf_report_path = $artifacts_dir . '/final/ctrf/ctrf-report.json';
+		if ( ! file_exists( $ctrf_report_path ) ) {
+			return;
+		}
+
+		$ctrf_data = json_decode( file_get_contents( $ctrf_report_path ), true );
+		if ( isset( $ctrf_data['results']['summary'] ) ) {
+			$orchestrator->update_test_stats( $ctrf_data['results']['summary'] );
+		}
+
+		// Failed tests, and teardown or run commands that may fail, do not throw, but they fail the run.
+		// A failed setup command counts as setup, even one that may fail.
+		if ( self::has_failures_besides_setup( $ctrf_data ) ) {
+			App::make( RunOutcome::class )->note_package_failure();
+		}
+	}
+
+	/**
+	 * Whether a merged CTRF report has failures other than globalSetup or setup commands.
+	 * LocalTestRunNotifier fails the run for any failure its summary counts.
+	 *
+	 * @param mixed $ctrf A decoded CTRF report.
+	 */
+	protected static function has_failures_besides_setup( $ctrf ): bool {
+		if ( ! is_array( $ctrf ) || ! isset( $ctrf['results'] ) || ! is_array( $ctrf['results'] ) ) {
+			return false;
+		}
+
+		$setup_failures = 0;
+		foreach ( (array) ( $ctrf['results']['tests'] ?? [] ) as $test ) {
+			if (
+				is_array( $test )
+				&& ( $test['status'] ?? null ) === 'failed'
+				&& ! empty( $test['extra']['isLifecycle'] )
+				&& in_array( $test['extra']['phase'] ?? null, [ 'globalSetup', 'setup' ], true )
+			) {
+				++$setup_failures;
+			}
+		}
+
+		return (int) ( $ctrf['results']['summary']['failed'] ?? 0 ) > $setup_failures;
 	}
 
 	private function is_run_info_saved(): bool {
@@ -1686,6 +1724,7 @@ class RunE2ECommand extends QITCommand {
 				if ( empty( $package_path ) || ! is_dir( $package_path ) ) {
 					$io->error( "Invalid package path for {$pkg_id}: {$package_path}" );
 					$failed_packages[] = $pkg_id;
+					App::make( RunOutcome::class )->note_package_failure();
 					continue;
 				}
 

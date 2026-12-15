@@ -44,7 +44,7 @@ New fields and values can be added. Treat a `coverage` or `rerun_safety` value y
 | `submission` | `submission_rejected` | QIT turned the request down. |
 | `submission` | `submission_unconfirmed` | QIT was asked, but gave no clear answer. |
 | `tests` | `tests_failed` | The tests did not pass. For tests run on QIT, this includes a test package that failed while it was setting up. |
-| `tests` | `test_setup_failed` | Every test package that failed did so in its `globalSetup` or `setup` commands, so its tests did not run. Only for tests run on this machine. If another package's tests failed too, this is `tests_failed`. |
+| `tests` | `test_setup_failed` | Every test package that failed did so in its `globalSetup` or `setup` commands, so its tests did not run. Only for tests run on this machine. If anything else failed too, such as another package's tests or a teardown, this is `tests_failed`. |
 | `tests` | `tests_not_completed` | There was nothing to run, or the tests stopped before they finished. |
 | `tests` | `run_cancelled`, `run_hanged` | QIT ended the test run. |
 | any | `interrupted` | The command was stopped, for example with Ctrl+C. |

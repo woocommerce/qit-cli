@@ -150,8 +150,12 @@ class RunOutcome {
 		$this->setup_errors[] = $error;
 	}
 
-	/** A test package failed with this error, and the run went on to the next package. */
-	public function note_package_failure( \Throwable $error ): void {
+	/**
+	 * A test package failed, and the run went on to the next package.
+	 *
+	 * @param \Throwable|null $error Null if it failed without an error, for example with failed tests that exited with 0.
+	 */
+	public function note_package_failure( ?\Throwable $error = null ): void {
 		if ( ! $this->is_setup_error( $error ) ) {
 			$this->package_failed = true;
 		}
