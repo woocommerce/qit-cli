@@ -5,6 +5,7 @@ use QIT_CLI\Cache;
 use QIT_CLI\Commands\RunE2ECommand;
 use QIT_CLI\Commands\RunWooE2ETestCommand;
 use QIT_CLI\Config;
+use QIT_CLI\Environment\Docker;
 use QIT_CLI\Environment\Environments\E2E\E2EEnvInfo;
 use QIT_CLI\ManagerSync;
 use QIT_CLI\QITInput;
@@ -45,6 +46,14 @@ class ExposedRunWooE2ETestCommand extends RunWooE2ETestCommand {
 
 		return $this->with_test_package_selection( $result, $env_info );
 	}
+
+	/** @return mixed */
+	public function report_again( string $installed ) {
+		$env_info                      = new E2EEnvInfo();
+		$env_info->woocommerce_version = $installed;
+
+		return $this->with_test_package_selection( [], $env_info );
+	}
 }
 
 /**
@@ -58,6 +67,18 @@ class ExposedRunWooE2ETestCommand extends RunWooE2ETestCommand {
  */
 class RunWooE2ETestPackageSelectionTest extends \QIT_CLI_Tests\QITTestCase {
 	private const FALLBACK = 'woocommerce/core-e2e-tests:latest';
+
+	/** @var Docker&\PHPUnit\Framework\MockObject\MockObject Where the installed WooCommerce version is read back. */
+	private $docker;
+
+	public function setUp(): void {
+		parent::setUp();
+
+		// No environment is up: reading the version from WordPress fails unless a test says otherwise.
+		$this->docker = $this->createMock( Docker::class );
+		$this->docker->method( 'run_inside_docker' )->willThrowException( new \RuntimeException( 'No environment.' ) );
+		App::singleton( Docker::class, $this->docker );
+	}
 
 	/**
 	 * @param array<int, string>|null $versions Published package versions; null removes the key.
@@ -796,14 +817,64 @@ class RunWooE2ETestPackageSelectionTest extends \QIT_CLI_Tests\QITTestCase {
 			'nightly'                              => [ $nightly, 'nightly', 'nightly', [ 'nightly', 'nightly', 'unreleased_version', 'nightly', null, null ] ],
 			'nightly, with no nightly package'     => [ $published, 'nightly', 'nightly', [ 'latest', 'fallback', 'no_package_for_version', 'nightly', null, null ] ],
 			'a release candidate, on nightly'      => [ $nightly, 'rc', 'rc', [ 'nightly', 'nightly', 'unreleased_version', 'rc', '11.2.0-rc.1', null ] ],
-			'a release candidate with a package'   => [ [ 'versions' => [ '11.2' ] ], 'rc', 'rc', [ '11.2', 'match', null, 'rc', '11.2.0-rc.1', null ] ],
+			'a release candidate, version unread'  => [ [ 'versions' => [ '11.2' ] ], 'rc', 'rc', [ '11.2', 'unknown', 'installed_version_unknown', 'rc', '11.2.0-rc.1', null ] ],
 			'a Manager that publishes no versions' => [ null, '11.1.0', '11.1.0', [ 'latest', 'unknown', 'no_published_versions', '11.1.0', '11.1.0', '11.1.0' ] ],
 			'a package without a version list'     => [ [], '11.1.0', '11.1.0', [ 'latest', 'unknown', 'no_published_versions', '11.1.0', '11.1.0', '11.1.0' ] ],
 			'a name that is no version'            => [ $published, 'newest', '11.1.2', [ 'latest', 'unknown', 'version_not_resolved', 'newest', null, '11.1.2' ] ],
 			'stable moved on since the sync'       => [ $published, 'stable', '11.2.0', [ '11.1', 'fallback', 'installed_version_differs', 'stable', '11.1.2', '11.2.0' ] ],
 			'a WooCommerce of unknown version'     => [ $published, 'stable', 'undefined', [ '11.1', 'unknown', 'installed_version_unknown', 'stable', '11.1.2', null ] ],
-			'an environment that names no version' => [ $published, 'stable', 'stable', [ '11.1', 'match', null, 'stable', '11.1.2', null ] ],
+			'stable, version unread'               => [ $published, 'stable', 'stable', [ '11.1', 'unknown', 'installed_version_unknown', 'stable', '11.1.2', null ] ],
 		];
+	}
+
+	/**
+	 * The environment records "stable" or "rc" by name, so the version WordPress has decides.
+	 *
+	 * @dataProvider versions_read_back
+	 */
+	public function test_reads_the_installed_version_back_when_it_was_recorded_by_name( string $read, string $tag, string $coverage, ?string $reason, ?string $installed ): void {
+		$this->given_published( [ '11.1', '11.2' ] );
+		$this->set_sync_key( 'versions', [ 'woocommerce' => [ 'stable' => '11.1.2', 'rc' => '11.2.0-rc.1' ] ] );
+		$docker = $this->createMock( Docker::class );
+		$docker->expects( $this->once() )->method( 'run_inside_docker' )
+			->with( $this->anything(), [ 'wp', 'plugin', 'get', 'woocommerce', '--field=version' ] )
+			->willReturn( $read );
+		App::singleton( Docker::class, $docker );
+
+		$asked   = $tag === '11.2' ? 'rc' : 'stable';
+		$command = App::make( ExposedRunWooE2ETestCommand::class );
+		$report  = $command->report_for_test( $this->input_for( [ '--woocommerce_version' => $asked ] ), new NullOutput(), $asked );
+		// Read once: the environment is gone by the time the result is written.
+		$again = $command->report_again( $asked );
+
+		$this->assertSame( "woocommerce/core-e2e-tests:$tag", $report['test_package_selection']['id'] );
+		$this->assertSame( [ $coverage, $reason, $installed ], [ $report['test_package_selection']['coverage'], $report['test_package_selection']['reason'], $report['test_package_selection']['installed_woocommerce_version'] ] );
+		$this->assertSame( $report, $again );
+	}
+
+	/** @return array<string, array<int, string|null>> */
+	public function versions_read_back(): array {
+		return [
+			// Seen in a review: the Manager's stable was 11.1.2, wordpress.org already served 11.2.0.
+			'stable moved on since the sync' => [ "11.2.0\n", '11.1', 'fallback', 'installed_version_differs', '11.2.0' ],
+			'stable as the Manager knows it' => [ "11.1.2\n", '11.1', 'match', null, '11.1.2' ],
+			'a release candidate'            => [ '11.2.0-rc.1', '11.2', 'match', null, '11.2.0-rc.1' ],
+			'an answer that is no version'   => [ 'Error: The plugin could not be found.', '11.1', 'unknown', 'installed_version_unknown', null ],
+		];
+	}
+
+	public function test_does_not_ask_wordpress_when_the_version_is_known(): void {
+		$this->given_published( [ '11.1' ] );
+		$docker = $this->createMock( Docker::class );
+		$docker->expects( $this->never() )->method( 'run_inside_docker' );
+		App::singleton( Docker::class, $docker );
+
+		$matched = App::make( ExposedRunWooE2ETestCommand::class )->report_for_test( $this->input_for( [ '--woocommerce_version' => '11.1.0' ] ), new NullOutput(), '11.1.0' );
+		// Nothing is claimed for a fallback, so its installed version does not matter.
+		$fallback = App::make( ExposedRunWooE2ETestCommand::class )->report_for_test( $this->input_for( [ '--woocommerce_version' => '10.0.0' ] ), new NullOutput(), 'stable' );
+
+		$this->assertSame( 'match', $matched['test_package_selection']['coverage'] );
+		$this->assertSame( 'fallback', $fallback['test_package_selection']['coverage'] );
 	}
 
 	public function test_reports_unknown_coverage_for_a_woocommerce_artifact(): void {

@@ -53,6 +53,9 @@ class RunE2ECommand extends QITCommand {
 	/** @var TestPackageSelection|null Set by the commands that choose a test package for the WooCommerce version. */
 	protected ?TestPackageSelection $test_package_selection = null;
 
+	/** @var string|null The WooCommerce version read from the environment, once it was needed. */
+	private ?string $installed_woocommerce_version = null;
+
 	protected static $defaultName = 'run:e2e'; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.PropertyNotSnakeCase
 
 	/**
@@ -365,6 +368,9 @@ class RunE2ECommand extends QITCommand {
 			putenv( 'QIT_EXPOSE_ENVIRONMENT_TO' );
 		}
 
+		// While the environment is up: the result is reported after it is gone.
+		$this->installed_woocommerce_version( $env_info );
+
 		// Add SUT info to env_info (preserve existing version from env:up)
 		$env_info->sut = array_merge( $env_info->sut, [
 			'slug' => $sut_slug,
@@ -399,6 +405,11 @@ class RunE2ECommand extends QITCommand {
 					];
 				}
 			}
+		}
+
+		// env:up adds a local qit-test.json on its own, so the run can use more packages than were named.
+		if ( $this->test_package_selection !== null ) {
+			$this->test_package_selection = $this->test_package_selection->with_packages( array_map( 'strval', array_keys( $test_packages ) ) );
 		}
 
 		// Validate that packages from utilities/global_setup don't have run phase
@@ -788,10 +799,41 @@ class RunE2ECommand extends QITCommand {
 	 */
 	protected function with_test_package_selection( $result, E2EEnvInfo $env_info ) {
 		if ( is_array( $result ) && $this->test_package_selection !== null ) {
-			$result['test_package_selection'] = $this->test_package_selection->to_array( $env_info->woocommerce_version );
+			$result['test_package_selection'] = $this->test_package_selection->to_array( $this->installed_woocommerce_version( $env_info ) );
 		}
 
 		return $result;
+	}
+
+	/**
+	 * The WooCommerce version the environment installed.
+	 *
+	 * The environment records a version asked for by name, such as "stable" or "rc", as that name.
+	 * When the coverage depends on it, ask WordPress instead. An empty string if that fails.
+	 */
+	protected function installed_woocommerce_version( E2EEnvInfo $env_info ): string {
+		$recorded = $env_info->woocommerce_version;
+		if ( TestPackageSelection::major_minor( $recorded ) !== null || $this->test_package_selection === null || ! $this->test_package_selection->needs_installed_version() ) {
+			return $recorded;
+		}
+
+		if ( $this->installed_woocommerce_version === null ) {
+			try {
+				$version = trim( App::make( Docker::class )->run_inside_docker(
+					$env_info,
+					[ 'wp', 'plugin', 'get', 'woocommerce', '--field=version' ],
+					[ 'WP_CLI_ALLOW_ROOT' => 'true' ],
+					'0:0',
+					30
+				) );
+			} catch ( \Throwable $e ) {
+				$version = '';
+			}
+
+			$this->installed_woocommerce_version = $version;
+		}
+
+		return $this->installed_woocommerce_version;
 	}
 
 	private function append_plugin_activation_failures_to_debug_log( E2EEnvInfo $env_info, string $debug_log_path ): void {

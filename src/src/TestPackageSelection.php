@@ -63,13 +63,18 @@ class TestPackageSelection {
 	 */
 	public function with_packages( array $packages ): self {
 		$selection                 = clone $this;
-		$selection->other_packages = array_values( array_unique( array_diff( $packages, [ (string) $this->package ] ) ) );
+		$selection->other_packages = array_values( array_unique( array_diff( array_merge( $this->other_packages, $packages ), [ (string) $this->package ] ) ) );
 
 		return $selection;
 	}
 
 	public function get_package(): ?string {
 		return $this->package;
+	}
+
+	/** Whether the claim depends on which WooCommerce version the environment installed. */
+	public function needs_installed_version(): bool {
+		return $this->coverage === self::COVERAGE_MATCH;
 	}
 
 	/**
@@ -85,8 +90,8 @@ class TestPackageSelection {
 
 		// The package is chosen before WooCommerce is installed. Around a release, the version
 		// installed for "stable" can be a newer one than the Manager knows, so check the match.
-		// The environment records some channels by name only, and a ZIP from a URL as "undefined".
-		if ( $coverage === self::COVERAGE_MATCH && self::major_minor( $installed ) !== $tag && ! in_array( $installed, [ 'stable', 'rc' ], true ) ) {
+		// Without a version number, such as "stable" or "rc" that nobody could read back, it is not one.
+		if ( $coverage === self::COVERAGE_MATCH && self::major_minor( $installed ) !== $tag ) {
 			$known    = self::major_minor( $installed ) !== null;
 			$coverage = $known ? self::COVERAGE_FALLBACK : self::COVERAGE_UNKNOWN;
 			$reason   = $known ? 'installed_version_differs' : 'installed_version_unknown';
