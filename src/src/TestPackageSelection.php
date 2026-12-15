@@ -63,9 +63,42 @@ class TestPackageSelection {
 	 */
 	public function with_packages( array $packages ): self {
 		$selection                 = clone $this;
-		$selection->other_packages = array_values( array_unique( array_diff( array_merge( $this->other_packages, $packages ), [ (string) $this->package ] ) ) );
+		$listed                    = $this->package === null ? [] : [ $this->package ];
+		$selection->other_packages = [];
+		foreach ( array_merge( $this->other_packages, $packages ) as $package ) {
+			if ( ! self::is_listed( $package, $listed ) ) {
+				$listed[]                    = $package;
+				$selection->other_packages[] = $package;
+			}
+		}
 
 		return $selection;
+	}
+
+	/**
+	 * Whether a package is already listed, perhaps by another path to the same directory.
+	 * env:up turns a relative path such as ./tests into an absolute one.
+	 *
+	 * @param string             $package The package reference or local path.
+	 * @param array<int, string> $listed  Those listed so far.
+	 */
+	private static function is_listed( string $package, array $listed ): bool {
+		if ( in_array( $package, $listed, true ) ) {
+			return true;
+		}
+
+		$directory = is_dir( $package ) ? realpath( $package ) : false;
+		if ( $directory === false ) {
+			return false;
+		}
+
+		foreach ( $listed as $other ) {
+			if ( is_dir( $other ) && realpath( $other ) === $directory ) {
+				return true;
+			}
+		}
+
+		return false;
 	}
 
 	public function get_package(): ?string {
