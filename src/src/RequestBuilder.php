@@ -477,6 +477,8 @@ class RequestBuilder {
 				// Apply rate limiting for downloads
 				self::apply_rate_limit( $url );
 
+				// An attempt that fails without a response must not report the status of the one before.
+				$response = null;
 				$response = static::attempt_download( $url, $partial_file );
 				$delay    = self::download_retry_delay( $response['status'], $response['headers'], $retries );
 
