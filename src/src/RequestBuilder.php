@@ -10,6 +10,9 @@ use Symfony\Component\Filesystem\Filesystem;
 use Symfony\Component\Console\Output\OutputInterface;
 
 class RequestBuilder {
+	/** Fields that carry a test report, which -vv must not print. */
+	private const REPORT_FIELDS = [ 'chunk', 'debug_log', 'ctrf_json', 'test_result_json', 'test_result_json_original', 'cd_performance_results' ];
+
 	/** @var string $url */
 	protected $url;
 
@@ -946,7 +949,7 @@ class RequestBuilder {
 	 * The request as -vv prints it.
 	 *
 	 * Remove sensitive data from external request logs, to protect the user from themselves
-	 * when running in verbose mode in CI. An uploaded chunk is part of a test report.
+	 * when running in verbose mode in CI.
 	 *
 	 * @return array<string,mixed>
 	 */
@@ -960,8 +963,11 @@ class RequestBuilder {
 				}
 			}
 
-			if ( isset( $request_in_logs['post_body']['chunk'] ) && is_string( $request_in_logs['post_body']['chunk'] ) ) {
-				$request_in_logs['post_body']['chunk'] = sprintf( '[%d bytes hidden]', strlen( $request_in_logs['post_body']['chunk'] ) );
+			// Test reports, and anything long enough to be one: encoded, but easily decoded.
+			foreach ( $request_in_logs['post_body'] as $key => $value ) {
+				if ( is_string( $value ) && ( in_array( $key, self::REPORT_FIELDS, true ) || strlen( $value ) > 1024 ) ) {
+					$request_in_logs['post_body'][ $key ] = sprintf( '[%d bytes hidden]', strlen( $value ) );
+				}
 			}
 		}
 
