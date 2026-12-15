@@ -15,7 +15,7 @@ class RunOutcomeTest extends TestCase {
 		$this->assertSame( [ 'error' => 'x' ], $outcome->add_to( [ 'error' => 'x' ] ) );
 	}
 
-	public function test_a_passing_run_has_no_stage_and_no_retry_advice(): void {
+	public function test_a_passing_run_has_no_stage_and_no_rerun_advice(): void {
 		$outcome = $this->recording( RunOutcome::STAGE_SUBMISSION );
 		$outcome->request_test_run();
 		$outcome->accept( 42 );
@@ -28,7 +28,7 @@ class RunOutcomeTest extends TestCase {
 				'stage'               => null,
 				'error_code'          => null,
 				'http_status'         => null,
-				'retry'               => null,
+				'rerun_safety'        => null,
 				'report_available'    => true,
 				'wordpress_version'   => '6.9',
 				'woocommerce_version' => '11.1.2',
@@ -40,12 +40,12 @@ class RunOutcomeTest extends TestCase {
 	/**
 	 * @dataProvider submissions
 	 */
-	public function test_only_a_clear_answer_makes_a_lost_submission_safe_to_retry( \Throwable $error, string $code, ?int $status, string $retry ): void {
+	public function test_only_a_clear_answer_makes_a_lost_submission_safe_to_rerun( \Throwable $error, string $code, ?int $status, string $rerun_safety ): void {
 		$outcome = $this->recording( RunOutcome::STAGE_SUBMISSION );
 		$outcome->request_test_run();
 		$outcome->fail( $error );
 
-		$this->assert_outcome( $outcome, 'submission', $code, $status, $retry );
+		$this->assert_outcome( $outcome, 'submission', $code, $status, $rerun_safety );
 	}
 
 	/** @return array<string, array<int, mixed>> */
@@ -69,7 +69,7 @@ class RunOutcomeTest extends TestCase {
 		];
 	}
 
-	public function test_a_failure_before_the_request_is_safe_to_retry(): void {
+	public function test_a_failure_before_the_request_is_safe_to_rerun(): void {
 		$outcome = $this->recording( RunOutcome::STAGE_SUBMISSION );
 		$outcome->fail( $this->response( 504 ) );
 
@@ -88,7 +88,7 @@ class RunOutcomeTest extends TestCase {
 
 		$outcome->fail( new \RuntimeException( 'Failed to prepare test package', 0, new \RuntimeException( 'Invalid', 0, new InvalidTestPackageException( 'Invalid JSON' ) ) ) );
 
-		$this->assertSame( [ 'configuration', 'invalid_configuration', 'safe' ], [ $outcome->to_array()['stage'], $outcome->to_array()['error_code'], $outcome->to_array()['retry'] ] );
+		$this->assertSame( [ 'configuration', 'invalid_configuration', 'safe' ], [ $outcome->to_array()['stage'], $outcome->to_array()['error_code'], $outcome->to_array()['rerun_safety'] ] );
 	}
 
 	public function test_a_failed_download_of_a_package_is_not_blamed_on_the_package(): void {
@@ -128,7 +128,7 @@ class RunOutcomeTest extends TestCase {
 	/**
 	 * @dataProvider stages_with_a_run
 	 */
-	public function test_a_run_that_exists_is_never_safe_to_retry( string $stage, string $code ): void {
+	public function test_a_run_that_exists_is_never_safe_to_rerun( string $stage, string $code ): void {
 		$outcome = $this->recording( $stage );
 		$outcome->request_test_run();
 		$outcome->accept( '42' );
@@ -230,8 +230,8 @@ class RunOutcomeTest extends TestCase {
 		return NetworkErrorException::from_response( 'Request failed', $status, $curl_error );
 	}
 
-	private function assert_outcome( RunOutcome $outcome, string $stage, string $code, ?int $status, string $retry ): void {
+	private function assert_outcome( RunOutcome $outcome, string $stage, string $code, ?int $status, string $rerun_safety ): void {
 		$result = $outcome->to_array();
-		$this->assertSame( [ $stage, $code, $status, $retry ], [ $result['stage'], $result['error_code'], $result['http_status'], $result['retry'] ] );
+		$this->assertSame( [ $stage, $code, $status, $rerun_safety ], [ $result['stage'], $result['error_code'], $result['http_status'], $result['rerun_safety'] ] );
 	}
 }

@@ -20,13 +20,13 @@ class RunOutcome {
 	public const STAGE_RESULT        = 'result';
 
 	/** No test run exists, so another attempt cannot duplicate one. */
-	public const RETRY_SAFE = 'safe';
+	public const RERUN_SAFE = 'safe';
 
 	/** A test run exists. Another attempt creates a second one. */
-	public const RETRY_UNSAFE = 'unsafe';
+	public const RERUN_UNSAFE = 'unsafe';
 
 	/** The request reached for QIT, but its answer is not known. A test run may exist. */
-	public const RETRY_UNCONFIRMED = 'unconfirmed';
+	public const RERUN_UNCONFIRMED = 'unconfirmed';
 
 	/** Errors from cURL that happen before a request is sent: no proxy, no host, no connection. */
 	private const NOT_SENT_CURL_ERRORS = [ 5, 6, 7 ];
@@ -230,7 +230,7 @@ class RunOutcome {
 			'stage'               => $this->failure['stage'] ?? null,
 			'error_code'          => $this->failure['error_code'] ?? null,
 			'http_status'         => $this->failure['http_status'] ?? null,
-			'retry'               => $this->retry(),
+			'rerun_safety'        => $this->rerun_safety(),
 			'report_available'    => $this->report_available,
 			'wordpress_version'   => $this->versions['wordpress_version'] ?? null,
 			'woocommerce_version' => $this->versions['woocommerce_version'] ?? null,
@@ -266,16 +266,16 @@ class RunOutcome {
 		return $result + $this->details;
 	}
 
-	private function retry(): ?string {
+	private function rerun_safety(): ?string {
 		if ( $this->failure === null ) {
 			return null;
 		}
 
 		if ( $this->test_run_id !== null ) {
-			return self::RETRY_UNSAFE;
+			return self::RERUN_UNSAFE;
 		}
 
-		return $this->unconfirmed ? self::RETRY_UNCONFIRMED : self::RETRY_SAFE;
+		return $this->unconfirmed ? self::RERUN_UNCONFIRMED : self::RERUN_SAFE;
 	}
 
 	/** The request to create a test run went out, but no test run came back. */

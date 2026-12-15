@@ -375,13 +375,13 @@ class RunOutcomeReportingTest extends QITTestCase {
 		$this->assertSame( Command::SUCCESS, $exit_code );
 		$this->assertSame( 42, $result['test_run_id'] );
 		$this->assertNull( $result['outcome']['stage'] );
-		$this->assertNull( $result['outcome']['retry'] );
+		$this->assertNull( $result['outcome']['rerun_safety'] );
 	}
 
 	/**
 	 * @dataProvider remote_results
 	 */
-	public function test_a_remote_test_that_finished( string $status, int $expected_exit_code, ?string $stage, ?string $code, ?string $retry ): void {
+	public function test_a_remote_test_that_finished( string $status, int $expected_exit_code, ?string $stage, ?string $code, ?string $rerun_safety ): void {
 		$this->answer( '/wp-json/cd/v1/get-single', [
 			'test_run_id'              => 42,
 			'status'                   => $status,
@@ -395,7 +395,7 @@ class RunOutcomeReportingTest extends QITTestCase {
 
 		$this->assertSame( $expected_exit_code, $exit_code );
 		$this->assertSame( $status, $result['status'] );
-		$this->assertSame( [ $stage, $code, $retry ], [ $result['outcome']['stage'], $result['outcome']['error_code'], $result['outcome']['retry'] ] );
+		$this->assertSame( [ $stage, $code, $rerun_safety ], [ $result['outcome']['stage'], $result['outcome']['error_code'], $result['outcome']['rerun_safety'] ] );
 		$this->assertSame( '11.1.2', $result['outcome']['woocommerce_version'] );
 		$this->assertTrue( $result['outcome']['report_available'] );
 	}
@@ -432,7 +432,7 @@ class RunOutcomeReportingTest extends QITTestCase {
 		$this->assertSame( Command::FAILURE, $exit_code );
 		$this->assertSame( $message, $result['error'] );
 		$this->assertSame( App::make( RunOutcome::class )->to_array(), $result['outcome'] );
-		$this->assertSame( $status === 403 ? 'safe' : 'unconfirmed', $result['outcome']['retry'] );
+		$this->assertSame( $status === 403 ? 'safe' : 'unconfirmed', $result['outcome']['rerun_safety'] );
 	}
 
 	public function test_a_remote_submission_without_an_answer_is_not_the_last_local_run(): void {
@@ -536,7 +536,7 @@ exit( 1 );
 		$this->assertIsArray( $result, implode( "\n", $lines ) );
 		$this->assertSame( $throws ? 'It broke.' : 'Command failed with non-JSON output', $result['error'] );
 		$this->assertSame( 42, $result['test_run_id'] );
-		$this->assertSame( 'unsafe', $result['outcome']['retry'] );
+		$this->assertSame( 'unsafe', $result['outcome']['rerun_safety'] );
 		if ( ! $throws ) {
 			$this->assertSame( "Test run created with ID: 42\nIt broke.", $result['output'] );
 		}
@@ -668,7 +668,7 @@ fwrite( $main, "Performance tests passed." );
 	 *
 	 * @dataProvider real_answers
 	 */
-	public function test_real_answers_to_a_submission( string $path, bool $verbose, string $code, ?int $status, string $retry ): void {
+	public function test_real_answers_to_a_submission( string $path, bool $verbose, string $code, ?int $status, string $rerun_safety ): void {
 		$server = $this->artifacts_dir . '/server.php';
 		// "307-403" redirects to "403" on another server; port 1 has none.
 		file_put_contents( $server, '<?php [ $code, $next ] = array_pad( explode( "-", ltrim( $_SERVER["REQUEST_URI"], "/" ), 2 ), 2, null ); if ( $next !== null ) { header( "Location: " . ( $next === "nowhere" ? "http://127.0.0.1:1/" : "http://" . $_SERVER["HTTP_HOST"] . "/" . $next ) ); } http_response_code( (int) $code ); echo "{\"message\":\"Answer\"}";' );
@@ -721,7 +721,7 @@ echo json_encode( [ $outcome->to_array(), $wrapped->to_array() ] );
 
 		$outcomes = json_decode( $request->getOutput(), true );
 		$this->assertIsArray( $outcomes, $request->getOutput() . $request->getErrorOutput() );
-		$this->assert_outcome( [ 'outcome' => $outcomes[0] ], 'submission', $code, $status, $retry );
+		$this->assert_outcome( [ 'outcome' => $outcomes[0] ], 'submission', $code, $status, $rerun_safety );
 		$this->assert_outcome( [ 'outcome' => $outcomes[1] ], 'environment', 'environment_failed', $status, 'safe' );
 	}
 
@@ -794,9 +794,9 @@ echo json_encode( [ $outcome->to_array(), $wrapped->to_array() ] );
 	}
 
 	/** @param array<string, mixed> $run */
-	private function assert_outcome( array $run, string $stage, string $code, ?int $status, string $retry ): void {
+	private function assert_outcome( array $run, string $stage, string $code, ?int $status, string $rerun_safety ): void {
 		$outcome = $run['outcome'];
-		$this->assertSame( [ $stage, $code, $status, $retry ], [ $outcome['stage'], $outcome['error_code'], $outcome['http_status'], $outcome['retry'] ] );
+		$this->assertSame( [ $stage, $code, $status, $rerun_safety ], [ $outcome['stage'], $outcome['error_code'], $outcome['http_status'], $outcome['rerun_safety'] ] );
 	}
 }
 

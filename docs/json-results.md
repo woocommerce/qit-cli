@@ -12,7 +12,7 @@ They are in:
 
 They are missing if the command itself could not start, for example because of an unknown option or because QIT could not be reached for its settings. `last-run.json` is removed when a run starts and written when it ends, so it is missing if the process was stopped. `run:performance` and `run:group` do not have these objects yet.
 
-New fields and values can be added. Treat a `coverage` or `retry` value you do not know as `unknown` or `unconfirmed`.
+New fields and values can be added. Treat a `coverage` or `rerun_safety` value you do not know as `unknown` or `unconfirmed`.
 
 ## Outcome
 
@@ -24,7 +24,7 @@ New fields and values can be added. Treat a `coverage` or `retry` value you do n
     "stage": "submission",
     "error_code": "submission_unconfirmed",
     "http_status": 504,
-    "retry": "unconfirmed",
+    "rerun_safety": "unconfirmed",
     "report_available": false,
     "wordpress_version": "6.9",
     "woocommerce_version": "11.1.2",
@@ -33,7 +33,7 @@ New fields and values can be added. Treat a `coverage` or `retry` value you do n
 }
 ```
 
-`stage`, `error_code`, `http_status` and `retry` are `null` if nothing failed. The exit code and `status` mean the same as before.
+`stage`, `error_code`, `http_status` and `rerun_safety` are `null` if nothing failed. The exit code and `status` mean the same as before.
 
 | `stage` | `error_code` | Meaning |
 |---|---|---|
@@ -52,7 +52,7 @@ New fields and values can be added. Treat a `coverage` or `retry` value you do n
 
 `http_status` is the status of the request that failed, if there was one.
 
-| `retry` | Meaning |
+| `rerun_safety` | Meaning |
 |---|---|
 | `safe` | QIT has no test run, so starting again does not create a duplicate. It does not mean that it will work: a 404 stays a 404. |
 | `unsafe` | QIT has a test run. Starting again creates another one. Use its ID instead. |
