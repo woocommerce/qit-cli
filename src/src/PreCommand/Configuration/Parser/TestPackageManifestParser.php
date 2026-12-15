@@ -3,6 +3,7 @@
 namespace QIT_CLI\PreCommand\Configuration\Parser;
 
 use Opis\JsonSchema\{Errors\ErrorFormatter, Validator};
+use QIT_CLI\Exceptions\InvalidTestPackageException;
 use QIT_CLI\PreCommand\Objects\TestPackageManifest;
 
 /**
@@ -153,9 +154,7 @@ class TestPackageManifestParser {
 
 			return new TestPackageManifest( $config );
 		} catch ( \RuntimeException | \InvalidArgumentException $e ) {
-			\QIT_CLI\App::make( \QIT_CLI\RunOutcome::class )->note_configuration_failure( $e->getMessage() );
-
-			throw $e;
+			throw new InvalidTestPackageException( $e->getMessage(), 0, $e );
 		}
 	}
 

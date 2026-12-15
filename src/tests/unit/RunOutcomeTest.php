@@ -3,6 +3,7 @@
 namespace QIT_CLI_Tests;
 
 use PHPUnit\Framework\TestCase;
+use QIT_CLI\Exceptions\InvalidTestPackageException;
 use QIT_CLI\Exceptions\NetworkErrorException;
 use QIT_CLI\RunOutcome;
 
@@ -82,24 +83,21 @@ class RunOutcomeTest extends TestCase {
 		$this->assert_outcome( $outcome, 'configuration', 'invalid_configuration', null, 'safe' );
 	}
 
-	public function test_a_package_error_is_a_configuration_failure_in_a_wrapped_message(): void {
+	public function test_an_invalid_test_package_is_a_configuration_failure_however_it_is_wrapped(): void {
 		$outcome = $this->recording( RunOutcome::STAGE_ENVIRONMENT );
-		$outcome->note_configuration_failure( 'Invalid JSON in /work/pkg/qit-test.json: Syntax error' );
 
-		$outcome->fail( new \RuntimeException( 'Output: {"message":"Invalid JSON in \\/work\\/pkg\\/qit-test.json: Syntax error"}' ) );
+		$outcome->fail( new \RuntimeException( 'Failed to prepare test package', 0, new \RuntimeException( 'Invalid', 0, new InvalidTestPackageException( 'Invalid JSON' ) ) ) );
 
-		$this->assertSame( [ 'configuration', 'invalid_configuration' ], [ $outcome->to_array()['stage'], $outcome->to_array()['error_code'] ] );
+		$this->assertSame( [ 'configuration', 'invalid_configuration', 'safe' ], [ $outcome->to_array()['stage'], $outcome->to_array()['error_code'], $outcome->to_array()['retry'] ] );
 	}
 
-	public function test_a_package_error_of_an_earlier_run_is_forgotten(): void {
+	public function test_a_failed_download_of_a_package_is_not_blamed_on_the_package(): void {
 		$outcome = $this->recording( RunOutcome::STAGE_ENVIRONMENT );
-		$outcome->note_configuration_failure( 'Invalid JSON in qit-test.json' );
-		$outcome->begin();
-		$outcome->enter( RunOutcome::STAGE_ENVIRONMENT );
+		$outcome->note_network_failure( 'HTTP 503', 503, true );
 
-		$outcome->fail( new \RuntimeException( 'Invalid JSON in qit-test.json' ) );
+		$outcome->fail( new InvalidTestPackageException( 'Failed to prepare test package: HTTP 503' ) );
 
-		$this->assertSame( 'environment_failed', $outcome->to_array()['error_code'] );
+		$this->assertSame( 'download_failed', $outcome->to_array()['error_code'] );
 	}
 
 	public function test_a_failed_download_is_recognised_in_a_wrapped_message(): void {

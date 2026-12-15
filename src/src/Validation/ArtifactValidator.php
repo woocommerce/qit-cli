@@ -2,6 +2,7 @@
 
 namespace QIT_CLI\Validation;
 
+use QIT_CLI\Exceptions\InvalidTestPackageException;
 use QIT_CLI\PreCommand\Objects\Extension;
 use Symfony\Component\Console\Output\OutputInterface;
 use function QIT_CLI\debug_log;
@@ -311,7 +312,8 @@ class ArtifactValidator {
 	 *
 	 * @param string $path Path to test package directory.
 	 * @param string $package_id Package identifier.
-	 * @throws \RuntimeException If validation fails.
+	 * @throws \RuntimeException If the path is not a directory.
+	 * @throws InvalidTestPackageException If the package has no qit-test.json.
 	 */
 	public function validate_test_package( string $path, string $package_id ): void {
 		if ( ! is_dir( $path ) ) {
@@ -323,7 +325,7 @@ class ArtifactValidator {
 		$manifest_path = $path . '/qit-test.json';
 
 		if ( ! file_exists( $manifest_path ) ) {
-			throw new \RuntimeException(
+			throw new InvalidTestPackageException(
 				"Invalid test package artifact for '$package_id': No qit-test.json found"
 			);
 		}

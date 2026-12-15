@@ -37,7 +37,7 @@ New fields and values can be added. Treat a `coverage` or `retry` value you do n
 
 | `stage` | `error_code` | Meaning |
 |---|---|---|
-| `configuration` | `invalid_configuration` | An option, the extension or `qit.json` is not valid. |
+| `configuration` | `invalid_configuration` | An option, the extension, `qit.json` or a test package is not valid, or QIT has no test package of that name. |
 | `download` | `download_failed` | A test package or extension could not be downloaded. |
 | `environment` | `environment_failed` | The test environment did not start. |
 | `submission` | `submission_not_sent` | The run stopped before QIT was asked to create a test run, or QIT could not be reached. |

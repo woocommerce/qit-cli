@@ -19,7 +19,6 @@ use QIT_CLI\IO\Output;
 use QIT_CLI\ManagerSync;
 use QIT_CLI\PreCommand\Download\TestPackageDownloader;
 use QIT_CLI\RequestBuilder;
-use QIT_CLI\PreCommand\Configuration\Parser\TestPackageManifestParser;
 use QIT_CLI\RunOutcome;
 use Symfony\Component\Console\Application;
 use Symfony\Component\Console\Command\Command;
@@ -112,28 +111,104 @@ class RunOutcomeReportingTest extends QITTestCase {
 	}
 
 	/**
-	 * env:up loads the packages. Its error reaches run:e2e as the message of another exception.
+	 * Through the real env:up, which stops before Docker in this self-test mode.
 	 *
-	 * @testWith ["{\"package\": \"acme/broken\"", true]
-	 *           ["{\"package\": \"acme/broken\", \"test_type\": \"no-such-type\"}", true]
-	 *           ["{\"package\": \"acme/broken\"", false]
+	 * @dataProvider invalid_packages
 	 */
-	public function test_a_package_with_malformed_metadata( string $manifest, bool $as_json ): void {
-		$package = $this->artifacts_dir . '/broken-package';
+	public function test_an_invalid_test_package( ?string $manifest ): void {
+		$package = $this->artifacts_dir . '/my-package';
 		mkdir( $package );
-		file_put_contents( $package . '/qit-test.json', $manifest );
+		if ( $manifest !== null ) {
+			file_put_contents( $package . '/qit-test.json', $manifest );
+		}
 
-		[ $exit_code ] = $this->run_command( function () use ( $package, $as_json ): EnvInfo {
-			try {
-				App::make( TestPackageManifestParser::class )->parse( $package );
-			} catch ( \Exception $e ) {
-				throw new \RuntimeException( $as_json ? 'Environment configuration is invalid. Output: ' . json_encode( [ 'error' => true, 'message' => $e->getMessage() ] ) : $e->getMessage() );
-			}
-			$this->fail( 'The manifest is not valid.' );
-		} );
+		putenv( 'QIT_SELF_TEST=env_up' );
+		try {
+			// Only the package: with no extensions, env:up downloads nothing before it reads the package.
+			[ $exit_code, , $display ] = $this->run_command( static function () use ( $package ): EnvInfo {
+				return ( new EnvironmentRunner() )->run_environment( [ '--test-package' => [ $package ] ] );
+			} );
+		} finally {
+			putenv( 'QIT_SELF_TEST' );
+		}
 
-		$this->assertSame( Command::FAILURE, $exit_code );
+		$this->assertSame( Command::FAILURE, $exit_code, $display );
 		$this->assert_outcome( App::make( RunOutcome::class )->add_to( [] ), 'configuration', 'invalid_configuration', null, 'safe' );
+	}
+
+	/**
+	 * A package from QIT: one it does not have is the caller's mistake, an answer it cannot use is not.
+	 * A reference without a version is turned down before QIT is asked, and env:up answers it as JSON.
+	 *
+	 * @testWith ["{\"urls\": {}}", "configuration", "invalid_configuration", "acme/missing:1.0.0"]
+	 *           ["{\"unexpected\": true}", "download", "download_failed", "acme/missing:1.0.0"]
+	 *           ["{\"urls\": {}}", "configuration", "invalid_configuration", "acme/missing"]
+	 */
+	public function test_a_test_package_from_qit_that_cannot_be_used( string $answer, string $stage, string $error_code, string $package ): void {
+		App::setVar( 'mock_' . get_manager_url() . '/wp-json/cd/v2/cli/test-package-download-urls', $answer );
+
+		putenv( 'QIT_SELF_TEST=env_up' );
+		try {
+			[ $exit_code, , $display ] = $this->run_command( static function () use ( $package ): EnvInfo {
+				return ( new EnvironmentRunner() )->run_environment( [ '--test-package' => [ $package ] ] );
+			} );
+		} finally {
+			putenv( 'QIT_SELF_TEST' );
+		}
+
+		$this->assertSame( Command::FAILURE, $exit_code, $display );
+		$this->assert_outcome( App::make( RunOutcome::class )->add_to( [] ), $stage, $error_code, null, 'safe' );
+	}
+
+	/**
+	 * A package QIT publishes, downloaded, whose own definition is broken.
+	 *
+	 * @testWith ["{\"package\": \"acme/broken\", \"test_type\": \"e2e\""]
+	 *           [null]
+	 *           ["{\"package\": \"acme/broken\", \"test_type\": \"e2e\", \"requires\": {\"secrets\": {\"API_KEY\": \"x\"}}, \"test\": {\"phases\": {\"run\": [\"true\"]}}}"]
+	 */
+	public function test_a_downloaded_test_package_that_is_not_valid( ?string $manifest ): void {
+		$zip_path = $this->artifacts_dir . '/broken.zip';
+		$zip      = new \ZipArchive();
+		$zip->open( $zip_path, \ZipArchive::CREATE );
+		$zip->addFromString( 'README.md', 'A test package.' );
+		if ( $manifest !== null ) {
+			$zip->addFromString( 'qit-test.json', $manifest );
+		}
+		$zip->close();
+
+		$url = 'https://packages.qit.test/acme-broken-1.0.0.zip';
+		$this->answer( '/wp-json/cd/v2/cli/test-package-download-urls', [
+			'urls' => [
+				'acme/broken:1.0.0' => [
+					'url'      => $url,
+					'checksum' => md5_file( $zip_path ),
+					'version'  => '1.0.0',
+				],
+			],
+		] );
+		App::setVar( 'mock_' . $url, file_get_contents( $zip_path ) );
+
+		putenv( 'QIT_SELF_TEST=env_up' );
+		try {
+			[ $exit_code, , $display ] = $this->run_command( static function (): EnvInfo {
+				return ( new EnvironmentRunner() )->run_environment( [ '--test-package' => [ 'acme/broken:1.0.0' ] ] );
+			} );
+		} finally {
+			putenv( 'QIT_SELF_TEST' );
+		}
+
+		$this->assertSame( Command::FAILURE, $exit_code, $display );
+		$this->assert_outcome( App::make( RunOutcome::class )->add_to( [] ), 'configuration', 'invalid_configuration', null, 'safe' );
+	}
+
+	/** @return array<string, array<int, string|null>> */
+	public function invalid_packages(): array {
+		return [
+			'malformed JSON'   => [ '{"package": "acme/broken", "test_type": "e2e"' ],
+			'no package field' => [ '{"test_type": "e2e", "test": {"phases": {"run": ["true"]}}}' ],
+			'malformed secrets' => [ '{"package": "acme/broken", "test_type": "e2e", "requires": {"secrets": {"API_KEY": "x"}}, "test": {"phases": {"run": ["true"]}}}' ],
+		];
 	}
 
 	public function test_a_lost_answer_to_the_submission(): void {

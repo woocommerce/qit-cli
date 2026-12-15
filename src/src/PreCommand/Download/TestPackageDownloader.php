@@ -8,6 +8,7 @@ use QIT_CLI\RequestBuilder;
 use QIT_CLI\RunOutcome;
 use QIT_CLI\Zipper;
 use QIT_CLI\Cache;
+use QIT_CLI\Exceptions\InvalidTestPackageException;
 use QIT_CLI\PreCommand\Configuration\Parser\TestPackageManifestParser;
 use QIT_CLI\PreCommand\Objects\TestPackageManifest;
 use QIT_CLI\Utils\PackageReferenceUtils;
@@ -434,6 +435,13 @@ class TestPackageDownloader {
 		return $this->package_metadata[ $reference ] ?? [];
 	}
 
+	/** QIT's answer about a package could not be used: the download failed, not the package. */
+	private function unusable_answer( string $message ): \RuntimeException {
+		App::make( RunOutcome::class )->note_network_failure( $message, null, true );
+
+		return new \RuntimeException( $message );
+	}
+
 	/**
 	 * Download a single test package with checksum validation
 	 *
@@ -467,7 +475,8 @@ class TestPackageDownloader {
 			}
 
 			if ( $metadata === null ) {
-				throw new \RuntimeException( "No metadata found for package '$reference'" );
+				// QIT has no such package for this user.
+				throw new InvalidTestPackageException( "No metadata found for package '$reference'" );
 			}
 		}
 
@@ -534,7 +543,7 @@ class TestPackageDownloader {
 		if ( ! is_array( $data ) || ! isset( $data['urls'] ) ) {
 			// Add more context to the error for debugging
 			$debug_info = is_array( $data ) ? json_encode( $data ) : $response;
-			throw new \RuntimeException( 'Invalid response from package download API. Response: ' . substr( $debug_info, 0, 500 ) );
+			throw $this->unusable_answer( 'Invalid response from package download API. Response: ' . substr( $debug_info, 0, 500 ) );
 		}
 
 		// Build the response structure
@@ -568,7 +577,7 @@ class TestPackageDownloader {
 	protected function download_package( string $reference, array $metadata, string $cache_dir ): TestPackageManifest {
 		// Generate cache key using checksum for reliable invalidation
 		if ( ! isset( $metadata['checksum'] ) ) {
-			throw new \RuntimeException( "No checksum available for package '$reference'" );
+			throw $this->unusable_answer( "No checksum available for package '$reference'" );
 		}
 
 		// Using only checksum allows subpackages to share the same cache entry
@@ -668,7 +677,7 @@ class TestPackageDownloader {
 				$manifest_object = $subpackage_manifest;
 			} else {
 				// This shouldn't happen if the Manager API is working correctly
-				throw new \RuntimeException( "Downloaded package '{$manifest_package_id}' does not match requested '{$requested_package_id}' and is not a parent with that subpackage" );
+				throw new InvalidTestPackageException( "Downloaded package '{$manifest_package_id}' does not match requested '{$requested_package_id}' and is not a parent with that subpackage" );
 			}
 		}
 
@@ -1178,7 +1187,7 @@ class TestPackageDownloader {
 	private function download_and_prepare_package( string $reference, array $metadata, string $target_dir, bool $cleanup_zip = true, bool $install_deps = true ): string {
 		// Ensure we have a download URL
 		if ( ! isset( $metadata['url'] ) ) {
-			throw new \RuntimeException( "No download URL for package '$reference'" );
+			throw $this->unusable_answer( "No download URL for package '$reference'" );
 		}
 
 		// Create target directory if needed
@@ -1219,7 +1228,7 @@ class TestPackageDownloader {
 			try {
 				$this->artifact_validator->validate_test_package( $private_dir, $reference );
 			} catch ( \Exception $e ) {
-				throw new \RuntimeException( 'Downloaded test package artifact failed validation: ' . $e->getMessage() );
+				throw new \RuntimeException( 'Downloaded test package artifact failed validation: ' . $e->getMessage(), 0, $e );
 			}
 
 			// Make all shell scripts executable
@@ -1346,7 +1355,7 @@ class TestPackageDownloader {
 		$info = json_decode( $response, true );
 
 		if ( ! is_array( $info ) ) {
-			throw new \RuntimeException( "Invalid package info response for '$reference'" );
+			throw $this->unusable_answer( "Invalid package info response for '$reference'" );
 		}
 
 		// Cache for 30 seconds to prevent API burst but still get fresh data
