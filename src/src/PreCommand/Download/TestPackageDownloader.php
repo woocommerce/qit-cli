@@ -540,10 +540,26 @@ class TestPackageDownloader {
 			throw new \RuntimeException( $data['error'] );
 		}
 
-		if ( ! is_array( $data ) || ! isset( $data['urls'] ) ) {
+		if ( ! is_array( $data ) || ! is_array( $data['urls'] ?? null ) ) {
 			// Add more context to the error for debugging
 			$debug_info = is_array( $data ) ? json_encode( $data ) : $response;
 			throw $this->unusable_answer( 'Invalid response from package download API. Response: ' . substr( $debug_info, 0, 500 ) );
+		}
+
+		foreach ( $data['urls'] as $metadata ) {
+			if ( ! is_array( $metadata ) || ! is_string( $metadata['checksum'] ?? '' ) || ! is_string( $metadata['url'] ?? '' ) ) {
+				throw $this->unusable_answer( 'Invalid package metadata from the package download API.' );
+			}
+		}
+
+		$groups = $data['artifact_groups'] ?? [];
+		if ( ! is_array( $groups ) ) {
+			throw $this->unusable_answer( 'Invalid artifact groups from the package download API.' );
+		}
+		foreach ( $groups as $references_in_group ) {
+			if ( ! is_array( $references_in_group ) || count( array_filter( $references_in_group, 'is_string' ) ) !== count( $references_in_group ) ) {
+				throw $this->unusable_answer( 'Invalid artifact group from the package download API.' );
+			}
 		}
 
 		// Build the response structure

@@ -142,6 +142,13 @@ class RunOutcomeReportingTest extends QITTestCase {
 	 *
 	 * @testWith ["{\"urls\": {}}", "configuration", "invalid_configuration", "acme/missing:1.0.0"]
 	 *           ["{\"unexpected\": true}", "download", "download_failed", "acme/missing:1.0.0"]
+	 *           ["{\"urls\": \"oops\"}", "download", "download_failed", "acme/missing:1.0.0"]
+	 *           ["{\"urls\": {\"acme/missing:1.0.0\": \"oops\"}}", "download", "download_failed", "acme/missing:1.0.0"]
+	 *           ["{\"urls\": {\"acme/missing:1.0.0\": {\"checksum\": []}}}", "download", "download_failed", "acme/missing:1.0.0"]
+	 *           ["{\"urls\": {\"acme/missing:1.0.0\": {\"url\": []}}}", "download", "download_failed", "acme/missing:1.0.0"]
+	 *           ["{\"urls\": {}, \"artifact_groups\": \"oops\"}", "download", "download_failed", "acme/missing:1.0.0"]
+	 *           ["{\"urls\": {}, \"artifact_groups\": {\"ref\": \"oops\"}}", "download", "download_failed", "acme/missing:1.0.0"]
+	 *           ["{\"urls\": {}, \"artifact_groups\": {\"ref\": [42]}}", "download", "download_failed", "acme/missing:1.0.0"]
 	 *           ["{\"urls\": {}}", "configuration", "invalid_configuration", "acme/missing"]
 	 */
 	public function test_a_test_package_from_qit_that_cannot_be_used( string $answer, string $stage, string $error_code, string $package ): void {
