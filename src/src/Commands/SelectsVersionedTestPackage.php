@@ -6,6 +6,7 @@ use QIT_CLI\App;
 use QIT_CLI\Blueprints\BlueprintEnvironment;
 use QIT_CLI\PreCommand\Configuration\EnvironmentConfigResolver;
 use QIT_CLI\QITInput;
+use QIT_CLI\TestPackageSelection;
 use Symfony\Component\Console\Output\OutputInterface;
 
 /**
@@ -37,6 +38,50 @@ trait SelectsVersionedTestPackage {
 	abstract protected function fallback_test_package(): string;
 
 	/**
+	 * Choose the test package unless the caller named one, and keep the decision so that
+	 * RunE2ECommand can report it.
+	 */
+	protected function select_test_package( QITInput $input, OutputInterface $output ): void {
+		// A qit.json profile can add test packages of its own. They run as well.
+		if ( empty( $input->getOption( 'test-package' ) ) ) {
+			$selection = $this->resolve_test_package( $input, $output );
+			$input->setOption( 'test-package', [ (string) $selection->get_package() ] );
+
+			$this->test_package_selection = $selection->with_packages( $input->get_test_packages() );
+
+			return;
+		}
+
+		$named     = array_values( $input->get_test_packages() );
+		$pinned    = $this->pinned_woocommerce_version( $input );
+		$selection = new TestPackageSelection(
+			count( $named ) === 1 ? (string) $named[0] : null,
+			TestPackageSelection::COVERAGE_NAMED,
+			'named_by_caller',
+			$this->requested_woocommerce_version( $pinned ),
+			$pinned['version'] === null ? null : $this->resolved_version( $pinned['version'] )
+		);
+
+		$this->test_package_selection = $selection->with_packages( $named );
+	}
+
+	/**
+	 * What the run asked for, or null when it named no version.
+	 *
+	 * @param array{version: string|null, from: string} $pinned
+	 */
+	private function requested_woocommerce_version( array $pinned ): ?string {
+		return $pinned['version'] === null || $pinned['version'] === '' ? null : $pinned['version'];
+	}
+
+	/** The version a request stands for, or null when that is not known. No request means stable. */
+	private function resolved_version( string $requested ): ?string {
+		$resolved = $this->resolve_channel( $requested === '' ? 'stable' : $requested );
+
+		return self::major_minor( $resolved ) === null ? null : $resolved;
+	}
+
+	/**
 	 * The package covering the WooCommerce version this run asks for.
 	 *
 	 * Nothing is worked out here on purpose. The Manager resolves it and hands
@@ -47,7 +92,7 @@ trait SelectsVersionedTestPackage {
 	 * This used to be a single hardcoded `latest` for every run, so a run on one
 	 * WooCommerce version executed the same specs as a run on any other.
 	 */
-	protected function resolve_test_package( QITInput $input, OutputInterface $output ): string {
+	protected function resolve_test_package( QITInput $input, OutputInterface $output ): TestPackageSelection {
 		$options = $input->get_environment_options();
 
 		// `--json` makes stdout a payload, and a notice printed alongside it is a
@@ -67,9 +112,16 @@ trait SelectsVersionedTestPackage {
 				$this->fallback_test_package()
 			) );
 
-			return $this->fallback_test_package();
+			return new TestPackageSelection(
+				$this->fallback_test_package(),
+				TestPackageSelection::COVERAGE_UNKNOWN,
+				'woocommerce_supplied_as_artifact',
+				null,
+				null
+			);
 		}
 
+		$asked     = $this->requested_woocommerce_version( $pinned );
 		$requested = $pinned['version'];
 
 		/*
@@ -91,6 +143,7 @@ trait SelectsVersionedTestPackage {
 		}
 
 		$requested = $this->resolve_channel( $requested );
+		$resolved  = self::major_minor( $requested ) === null ? null : $requested;
 
 		try {
 			$offered = $this->cache->get_manager_sync_data( 'test_package_versions' );
@@ -101,7 +154,13 @@ trait SelectsVersionedTestPackage {
 				$this->fallback_test_package()
 			) );
 
-			return $this->fallback_test_package();
+			return new TestPackageSelection(
+				$this->fallback_test_package(),
+				TestPackageSelection::COVERAGE_UNKNOWN,
+				'no_published_versions',
+				$asked,
+				$resolved
+			);
 		}
 
 		$package  = is_array( $offered ) ? ( $offered[ $this->package_test_type() ]['package'] ?? null ) : null;
@@ -146,7 +205,19 @@ trait SelectsVersionedTestPackage {
 
 			$this->announce( $output, $speak, sprintf( $notice, $requested, $uncovered ) );
 
-			return $uncovered;
+			if ( $uncovered === $nightly ) {
+				return new TestPackageSelection( $uncovered, TestPackageSelection::COVERAGE_NIGHTLY, 'unreleased_version', $asked, $resolved );
+			}
+
+			if ( ! is_array( $versions ) ) {
+				return new TestPackageSelection( $uncovered, TestPackageSelection::COVERAGE_UNKNOWN, 'no_published_versions', $asked, $resolved );
+			}
+
+			if ( $resolved === null && $requested !== 'nightly' ) {
+				return new TestPackageSelection( $uncovered, TestPackageSelection::COVERAGE_UNKNOWN, 'version_not_resolved', $asked, null );
+			}
+
+			return new TestPackageSelection( $uncovered, TestPackageSelection::COVERAGE_FALLBACK, 'no_package_for_version', $asked, $resolved );
 		}
 
 		$test_package = $package . ':' . $covering;
@@ -157,7 +228,7 @@ trait SelectsVersionedTestPackage {
 			$requested
 		) );
 
-		return $test_package;
+		return new TestPackageSelection( $test_package, TestPackageSelection::COVERAGE_MATCH, null, $asked, $resolved );
 	}
 
 	/**
@@ -378,11 +449,7 @@ trait SelectsVersionedTestPackage {
 	}
 
 	private static function major_minor( string $version ): ?string {
-		if ( preg_match( '/^(\d+)\.(\d+)(?:\D|$)/', trim( $version ), $matches ) !== 1 ) {
-			return null;
-		}
-
-		return $matches[1] . '.' . $matches[2];
+		return TestPackageSelection::major_minor( $version );
 	}
 
 	/**

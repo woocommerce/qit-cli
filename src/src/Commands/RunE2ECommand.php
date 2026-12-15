@@ -27,6 +27,7 @@ use QIT_CLI\PreCommand\Objects\Extension;
 use QIT_CLI\PreCommand\Objects\TestPackageManifest;
 use QIT_CLI\QITInput;
 use QIT_CLI\RequestBuilder;
+use QIT_CLI\TestPackageSelection;
 use QIT_CLI\WooExtensionsList;
 use Symfony\Component\Console\Command\Command;
 use Symfony\Component\Console\Input\InputArgument;
@@ -48,6 +49,12 @@ class RunE2ECommand extends QITCommand {
 	protected LocalTestRunNotifier $local_test_run_notifier;
 	protected EnvironmentRunner $environment_runner;
 	protected Cache $cache;
+
+	/** @var TestPackageSelection|null Set by the commands that choose a test package for the WooCommerce version. */
+	protected ?TestPackageSelection $test_package_selection = null;
+
+	/** @var array<string, string> The WooCommerce version read from each environment, once it was needed. */
+	private array $installed_woocommerce_versions = [];
 
 	protected static $defaultName = 'run:e2e'; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.PropertyNotSnakeCase
 
@@ -361,6 +368,9 @@ class RunE2ECommand extends QITCommand {
 			putenv( 'QIT_EXPOSE_ENVIRONMENT_TO' );
 		}
 
+		// While the environment is up: the result is reported after it is gone.
+		$this->installed_woocommerce_version( $env_info );
+
 		// Add SUT info to env_info (preserve existing version from env:up)
 		$env_info->sut = array_merge( $env_info->sut, [
 			'slug' => $sut_slug,
@@ -395,6 +405,11 @@ class RunE2ECommand extends QITCommand {
 					];
 				}
 			}
+		}
+
+		// env:up adds a local qit-test.json on its own, so the run can use more packages than were named.
+		if ( $this->test_package_selection !== null ) {
+			$this->test_package_selection = $this->test_package_selection->with_packages( array_map( 'strval', array_keys( $test_packages ) ) );
 		}
 
 		// Validate that packages from utilities/global_setup don't have run phase
@@ -696,39 +711,7 @@ class RunE2ECommand extends QITCommand {
 
 		// Output JSON if requested, otherwise show summary
 		if ( $input->getOption( 'json' ) ) {
-			// Fetch the test report from Manager API, just like 'qit get' does
-			if ( $test_run_id ) {
-				try {
-					$json = App::make( RequestBuilder::class )
-						->with_url( get_manager_url() . '/wp-json/cd/v1/get-single' )
-						->with_method( 'POST' )
-						->with_post_body( [
-							'test_run_id' => $test_run_id,
-						] )
-						->with_retry( 3 )
-						->request();
-
-					// Decode stringified JSON fields for clean output.
-					$data = json_decode( $json, true );
-					if ( is_array( $data ) ) {
-						$this->decode_json_fields( $data );
-					}
-					$output->write( json_encode( $data, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES ) );
-				} catch ( \Exception $e ) {
-					// If we can't fetch from Manager, output minimal info
-					$output->write( json_encode( [
-						'test_run_id' => $test_run_id,
-						'status'      => $exit_status === Command::SUCCESS ? 'success' : 'failed',
-						'error'       => 'Could not fetch full test report from Manager',
-					] ) );
-				}
-			} else {
-				// No test_run_id available (no SUT), output minimal info
-				$output->write( json_encode( [
-					'status'  => $exit_status === Command::SUCCESS ? 'success' : 'failed',
-					'message' => 'No test run ID available (test run without SUT)',
-				] ) );
-			}
+			$this->write_json_result( $output, $test_run_id, $exit_status, $env_info );
 		} else {
 			// Normal output - show summary
 			$orchestrator->summary( $summary_data );
@@ -760,6 +743,99 @@ class RunE2ECommand extends QITCommand {
 		}
 
 		return $exit_status;
+	}
+
+	/**
+	 * Write the result of a finished run for `--json`.
+	 *
+	 * @param OutputInterface $output      Where to write the JSON.
+	 * @param int|string|null $test_run_id The Manager's ID of the run, if it has one.
+	 * @param int             $exit_status The exit status of the run.
+	 * @param E2EEnvInfo      $env_info    The environment the run used.
+	 */
+	protected function write_json_result( OutputInterface $output, $test_run_id, int $exit_status, E2EEnvInfo $env_info ): void {
+		// Fetch the test report from Manager API, just like 'qit get' does
+		if ( $test_run_id ) {
+			try {
+				$json = App::make( RequestBuilder::class )
+					->with_url( get_manager_url() . '/wp-json/cd/v1/get-single' )
+					->with_method( 'POST' )
+					->with_post_body( [
+						'test_run_id' => $test_run_id,
+					] )
+					->with_retry( 3 )
+					->request();
+
+				// Decode stringified JSON fields for clean output.
+				$data = json_decode( $json, true );
+				if ( is_array( $data ) ) {
+					$this->decode_json_fields( $data );
+				}
+				$output->write( json_encode( $this->with_test_package_selection( $data, $env_info ), JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES ) );
+			} catch ( \Exception $e ) {
+				// If we can't fetch from Manager, output minimal info
+				$output->write( json_encode( $this->with_test_package_selection( [
+					'test_run_id' => $test_run_id,
+					'status'      => $exit_status === Command::SUCCESS ? 'success' : 'failed',
+					'error'       => 'Could not fetch full test report from Manager',
+				], $env_info ) ) );
+			}
+		} else {
+			// No test_run_id available (no SUT), output minimal info
+			$output->write( json_encode( $this->with_test_package_selection( [
+				'status'  => $exit_status === Command::SUCCESS ? 'success' : 'failed',
+				'message' => 'No test run ID available (test run without SUT)',
+			], $env_info ) ) );
+		}
+	}
+
+	/**
+	 * Add which test package covered the WooCommerce version, for the commands that choose one.
+	 *
+	 * @param mixed      $result   The result to report. Anything but an array is returned as it is.
+	 * @param E2EEnvInfo $env_info The environment the run used.
+	 *
+	 * @return mixed
+	 */
+	protected function with_test_package_selection( $result, E2EEnvInfo $env_info ) {
+		if ( is_array( $result ) && $this->test_package_selection !== null ) {
+			$result['test_package_selection'] = $this->test_package_selection->to_array( $this->installed_woocommerce_version( $env_info ) );
+		}
+
+		return $result;
+	}
+
+	/**
+	 * The WooCommerce version the environment installed.
+	 *
+	 * The environment records a version asked for by name, such as "stable" or "rc", as that name.
+	 * When the coverage depends on it, ask WordPress instead. An empty string if that fails.
+	 */
+	protected function installed_woocommerce_version( E2EEnvInfo $env_info ): string {
+		$recorded = $env_info->woocommerce_version;
+		if ( TestPackageSelection::major_minor( $recorded ) !== null || $this->test_package_selection === null || ! $this->test_package_selection->needs_installed_version() ) {
+			return $recorded;
+		}
+
+		// By environment: a command object can run more than once.
+		$env_id = $env_info->env_id ?? '';
+		if ( ! isset( $this->installed_woocommerce_versions[ $env_id ] ) ) {
+			try {
+				$version = trim( App::make( Docker::class )->run_inside_docker(
+					$env_info,
+					[ 'wp', 'plugin', 'get', 'woocommerce', '--field=version' ],
+					[ 'WP_CLI_ALLOW_ROOT' => 'true' ],
+					'0:0',
+					30
+				) );
+			} catch ( \Throwable $e ) {
+				$version = '';
+			}
+
+			$this->installed_woocommerce_versions[ $env_id ] = $version;
+		}
+
+		return $this->installed_woocommerce_versions[ $env_id ];
 	}
 
 	private function append_plugin_activation_failures_to_debug_log( E2EEnvInfo $env_info, string $debug_log_path ): void {
@@ -1017,6 +1093,8 @@ class RunE2ECommand extends QITCommand {
 		if ( $report_url ) {
 			$run_info['remote_report'] = $report_url;
 		}
+
+		$run_info = $this->with_test_package_selection( $run_info, $env_info );
 
 		// Save to last-run.json
 		$last_run_file = Config::get_qit_dir() . '/last-run.json';

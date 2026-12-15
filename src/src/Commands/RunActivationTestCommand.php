@@ -102,9 +102,7 @@ class RunActivationTestCommand extends RunE2ECommand {
 		// hand over the package the Manager assigned: the bundled CLI is older than
 		// this resolver, so a hosted run that resolved for itself would execute
 		// `latest` while the Manager recorded a version.
-		if ( empty( $input->getOption( 'test-package' ) ) ) {
-			$input->setOption( 'test-package', [ $this->resolve_test_package( $input, $output ) ] );
-		}
+		$this->select_test_package( $input, $output );
 		$input->setOption( 'skip_activating_plugins', true );
 		$input->setOption( 'skip_activating_themes', true );
 
