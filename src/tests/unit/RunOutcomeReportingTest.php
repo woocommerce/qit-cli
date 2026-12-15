@@ -443,6 +443,51 @@ exit( 1 );
 		];
 	}
 
+	/**
+	 * @testWith [true]
+	 *           [false]
+	 */
+	public function test_ctrl_c_in_json_mode_prints_only_the_result( bool $json ): void {
+		if ( ! function_exists( 'pcntl_signal' ) || ! function_exists( 'posix_kill' ) ) {
+			$this->markTestSkipped( 'Needs the pcntl and posix extensions.' );
+		}
+
+		$script = $this->artifacts_dir . '/interrupt.php';
+		file_put_contents( $script, sprintf( '<?php
+require %1$s;
+QIT_CLI\App::setContainer( new lucatume\DI52\Container() );
+$outcome = new QIT_CLI\RunOutcome();
+QIT_CLI\App::singleton( QIT_CLI\RunOutcome::class, $outcome );
+QIT_CLI\App::setVar( "QIT_JSON_MODE", %3$s );
+require %2$s;
+if ( %3$s ) { stream_filter_append( STDOUT, "qit_json" ); }
+$outcome->begin();
+$outcome->accept( 42 );
+$outcome->enter( "tests" );
+fwrite( STDOUT, "Running tests..." );
+$command  = ( new ReflectionClass( QIT_CLI\Commands\RunE2ECommand::class ) )->newInstanceWithoutConstructor();
+$register = new ReflectionMethod( QIT_CLI\Commands\RunE2ECommand::class, "handle_termination" );
+$register->setAccessible( true );
+$register->invoke( $command );
+posix_kill( getmypid(), SIGINT );
+pcntl_signal_dispatch();
+fwrite( STDOUT, "The signal was not handled." );
+', var_export( dirname( __DIR__, 2 ) . '/vendor/autoload.php', true ), var_export( dirname( __DIR__, 2 ) . '/src/json-filter.php', true ), var_export( $json, true ) ) );
+
+		exec( escapeshellarg( PHP_BINARY ) . ' -d error_reporting=8191 ' . escapeshellarg( $script ), $lines );
+		$stdout = implode( "\n", $lines );
+
+		if ( ! $json ) {
+			$this->assertStringContainsString( 'Test interrupted by user (Ctrl+C)', $stdout );
+
+			return;
+		}
+		$result = json_decode( $stdout, true );
+		$this->assertIsArray( $result, $stdout );
+		$this->assertSame( 'interrupted', $result['outcome']['error_code'] );
+		$this->assertSame( 42, $result['test_run_id'] );
+	}
+
 	public function test_a_command_without_a_result_of_its_own_stays_silent(): void {
 		$script = $this->artifacts_dir . '/run.php';
 		file_put_contents( $script, sprintf( '<?php

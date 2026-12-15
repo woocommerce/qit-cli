@@ -1298,9 +1298,12 @@ class RunE2ECommand extends QITCommand {
 
 		if ( function_exists( 'pcntl_signal' ) ) {
 			$signal_handler = static function ( $signo ): void { // phpcs:ignore Generic.CodeAnalysis.UnusedFunctionParameter.Found
-				echo "\n\n━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n";
-				echo "⚠️  Test interrupted by user (Ctrl+C)\n";
-				echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n";
+				// echo is not filtered: in JSON mode it would come before the result.
+				if ( ! App::getVar( 'QIT_JSON_MODE' ) ) {
+					echo "\n\n━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n";
+					echo "⚠️  Test interrupted by user (Ctrl+C)\n";
+					echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n";
+				}
 
 				App::make( RunOutcome::class )->fail( null, 'interrupted' );
 
