@@ -403,8 +403,10 @@ class RunE2ECommand extends QITCommand {
 			/** @var E2EEnvInfo $env_info */
 			$env_info = $this->environment_runner->run_environment( $env_up_options );
 			App::singleton( EnvInfo::class, $env_info );
-			$outcome->set_versions( $env_info->wordpress_version, $env_info->woocommerce_version, $env_info->php_version );
-			$this->report_test_package_selection( $env_info->woocommerce_version );
+			// Read now, while the environment is up: the result is reported after it is gone.
+			$installed = $this->installed_woocommerce_version( $env_info );
+			$outcome->set_versions( $env_info->wordpress_version, $installed !== '' ? $installed : $env_info->woocommerce_version, $env_info->php_version );
+			$this->report_test_package_selection( $installed );
 		} catch ( \Exception $e ) {
 			$outcome->fail( $e );
 			$output->writeln( sprintf( '<error>%s</error>', $e->getMessage() ) );
@@ -414,9 +416,6 @@ class RunE2ECommand extends QITCommand {
 			putenv( 'QIT_HIDE_SITE_INFO' );
 			putenv( 'QIT_EXPOSE_ENVIRONMENT_TO' );
 		}
-
-		// While the environment is up: the result is reported after it is gone.
-		$this->installed_woocommerce_version( $env_info );
 
 		// Add SUT info to env_info (preserve existing version from env:up)
 		$env_info->sut = array_merge( $env_info->sut, [
@@ -457,6 +456,7 @@ class RunE2ECommand extends QITCommand {
 		// env:up adds a local qit-test.json on its own, so the run can use more packages than were named.
 		if ( $this->test_package_selection !== null ) {
 			$this->test_package_selection = $this->test_package_selection->with_packages( array_map( 'strval', array_keys( $test_packages ) ) );
+			$this->report_test_package_selection( $this->installed_woocommerce_version( $env_info ) );
 		}
 
 		// Validate that packages from utilities/global_setup don't have run phase
