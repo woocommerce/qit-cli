@@ -134,4 +134,14 @@ class RequestBuilderTest extends TestCase {
 		$this->expectException( AssertionFailedError::class );
 		$this->assertRetryDelayWithinRange( 10, 9, 1 ); // Below expected
 	}
+
+	public function test_the_verbose_log_hides_secrets_and_report_chunks(): void {
+		$chunk = base64_encode( 'private test report' );
+		$log   = ( new RequestBuilder( 'https://qit.test/upload' ) )
+			->with_post_body( [ 'app_pass' => 'secret', 'chunk' => $chunk, 'current_chunk' => 1 ] )
+			->to_log_array();
+
+		$this->assertSame( [ 'app_pass' => '***', 'chunk' => '[28 bytes hidden]', 'current_chunk' => 1 ], $log['post_body'] );
+		$this->assertStringNotContainsString( $chunk, (string) json_encode( $log ) );
+	}
 }

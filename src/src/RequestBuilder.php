@@ -358,19 +358,7 @@ class RequestBuilder {
 		curl_setopt_array( $curl, $curl_parameters );
 
 		if ( App::make( Output::class )->isVeryVerbose() ) {
-			$request_in_logs = $this->to_array();
-
-			/*
-			 * Remove some sensitive data from external request logs just to protect the user from itself
-			 * in case it's running on verbose mode in CI.
-			 */
-			foreach ( [ 'app_pass', 'partner_app_pass', 'manager_secret' ] as $protected_key ) {
-				if ( ! empty( $request_in_logs['post_body'][ $protected_key ] ) ) {
-					$request_in_logs['post_body'][ $protected_key ] = '***';
-				}
-			}
-
-			App::make( Output::class )->writeln( sprintf( '[QIT DEBUG] Running external request (%s): %s', gmdate( 'y-m-d H:i:s' ), json_encode( $request_in_logs, JSON_PRETTY_PRINT ) ) );
+			App::make( Output::class )->writeln( sprintf( '[QIT DEBUG] Running external request (%s): %s', gmdate( 'y-m-d H:i:s' ), json_encode( $this->to_log_array(), JSON_PRETTY_PRINT ) ) );
 		}
 
 		$result     = curl_exec( $curl );
@@ -950,6 +938,32 @@ class RequestBuilder {
 			'curl_opts'             => $this->curl_opts,
 			'expected_status_codes' => $this->expected_status_codes,
 		];
+	}
+
+	/**
+	 * The request as -vv prints it.
+	 *
+	 * Remove sensitive data from external request logs, to protect the user from themselves
+	 * when running in verbose mode in CI. An uploaded chunk is part of a test report.
+	 *
+	 * @return array<string,mixed>
+	 */
+	public function to_log_array(): array {
+		$request_in_logs = $this->to_array();
+
+		if ( is_array( $request_in_logs['post_body'] ) ) {
+			foreach ( [ 'app_pass', 'partner_app_pass', 'manager_secret' ] as $protected_key ) {
+				if ( ! empty( $request_in_logs['post_body'][ $protected_key ] ) ) {
+					$request_in_logs['post_body'][ $protected_key ] = '***';
+				}
+			}
+
+			if ( isset( $request_in_logs['post_body']['chunk'] ) && is_string( $request_in_logs['post_body']['chunk'] ) ) {
+				$request_in_logs['post_body']['chunk'] = sprintf( '[%d bytes hidden]', strlen( $request_in_logs['post_body']['chunk'] ) );
+			}
+		}
+
+		return $request_in_logs;
 	}
 
 	private function handle_file_mock(): string {
