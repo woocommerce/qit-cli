@@ -134,4 +134,39 @@ class RequestBuilderTest extends TestCase {
 		$this->expectException( AssertionFailedError::class );
 		$this->assertRetryDelayWithinRange( 10, 9, 1 ); // Below expected
 	}
+
+	public function test_the_verbose_log_hides_secrets_and_test_reports(): void {
+		$report = base64_encode( (string) gzcompress( 'private test report' ) );
+		$log    = ( new RequestBuilder( 'https://qit.test/wp-json/cd/v1/local-test-finished' ) )
+			->with_post_body( [
+				'app_pass'                  => 'secret',
+				'test_run_id'               => 42,
+				'status'                    => 'failed',
+				'test_result_json'          => '',
+				'test_result_json_original' => $report,
+				'debug_log'                 => $report,
+				'ctrf_json'                 => $report,
+				'cd_performance_results'    => '{"p95":1}',
+				'chunk'                     => $report,
+				'something_new'             => str_repeat( 'a', 1025 ),
+				'a_short_note'              => str_repeat( 'a', 1024 ),
+			] )
+			->to_log_array();
+
+		$hidden = sprintf( '[%d bytes hidden]', strlen( $report ) );
+		$this->assertSame( [
+			'app_pass'                  => '***',
+			'test_run_id'               => 42,
+			'status'                    => 'failed',
+			'test_result_json'          => '[0 bytes hidden]',
+			'test_result_json_original' => $hidden,
+			'debug_log'                 => $hidden,
+			'ctrf_json'                 => $hidden,
+			'cd_performance_results'    => '[9 bytes hidden]',
+			'chunk'                     => $hidden,
+			'something_new'             => '[1025 bytes hidden]',
+			'a_short_note'              => str_repeat( 'a', 1024 ),
+		], $log['post_body'] );
+		$this->assertStringNotContainsString( $report, (string) json_encode( $log ) );
+	}
 }

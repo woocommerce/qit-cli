@@ -13,6 +13,7 @@ use QIT_CLI\Environment\EnvironmentRunner;
 use QIT_CLI\Environment\Environments\E2E\E2EEnvInfo;
 use QIT_CLI\Environment\Environments\EnvInfo;
 use QIT_CLI\ManagerSync;
+use QIT_CLI\RunOutcome;
 use QIT_CLI\TestPackageSelection;
 use Symfony\Component\Console\Tester\CommandTester;
 
@@ -98,7 +99,7 @@ class RunCoreTestPackageWiringTest extends QITTestCase {
 			putenv( 'QIT_SELF_TEST' );
 		}
 
-		$report = new \ReflectionMethod( RunE2ECommand::class, 'with_test_package_selection' );
+		$report = new \ReflectionMethod( RunE2ECommand::class, 'with_run_details' );
 		if ( PHP_VERSION_ID < 80100 ) {
 			$report->setAccessible( true );
 		}
@@ -108,6 +109,10 @@ class RunCoreTestPackageWiringTest extends QITTestCase {
 		$this->assertSame( [ '/work/my-plugin' ], $selection['other_packages'] );
 		// Read while the environment was up, which installed a newer stable than the Manager knew.
 		$this->assertSame( [ 'fallback', 'installed_version_differs', '11.2.0' ], [ $selection['coverage'], $selection['reason'], $selection['installed_woocommerce_version'] ] );
+		// What a run that stops before its result reports, and the versions in its outcome.
+		$early = App::make( RunOutcome::class )->add_to( [] );
+		$this->assertSame( $selection, $early['test_package_selection'] );
+		$this->assertSame( '11.2.0', $early['outcome']['woocommerce_version'] );
 	}
 
 	private function publish( string $type, string $package ): void {

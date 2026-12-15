@@ -3,6 +3,7 @@
 namespace QIT_CLI\PreCommand\Configuration\Parser;
 
 use Opis\JsonSchema\{Errors\ErrorFormatter, Validator};
+use QIT_CLI\Exceptions\InvalidTestPackageException;
 use QIT_CLI\PreCommand\Objects\TestPackageManifest;
 
 /**
@@ -144,13 +145,17 @@ class TestPackageManifestParser {
 
 		$this->root_path = dirname( $file_path );
 
-		// Load and validate JSON
-		$config = $this->load_and_validate_json( $file_path );
+		try {
+			// Load and validate JSON
+			$config = $this->load_and_validate_json( $file_path );
 
-		// Apply business logic
-		$config = $this->apply_business_logic( $config );
+			// Apply business logic
+			$config = $this->apply_business_logic( $config );
 
-		return new TestPackageManifest( $config );
+			return new TestPackageManifest( $config );
+		} catch ( \RuntimeException | \InvalidArgumentException $e ) {
+			throw new InvalidTestPackageException( $e->getMessage(), 0, $e );
+		}
 	}
 
 	/**

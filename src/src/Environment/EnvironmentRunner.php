@@ -30,7 +30,7 @@ class EnvironmentRunner {
 		// Attach the JSON filter when in JSON mode to filter out non-JSON output
 		// The --json option is always set to true above, so we always attach the filter
 		// IMPORTANT: Only filter on WRITE to avoid processing data twice
-		stream_filter_append( $resource_stream, 'qit_json', STREAM_FILTER_WRITE );
+		stream_filter_append( $resource_stream, 'qit_json', STREAM_FILTER_WRITE, \QIT_JSON_Filter::INTERNAL );
 
 		$exit_status_code = $env_up_command->run(
 			new ArrayInput( $env_up_options ),

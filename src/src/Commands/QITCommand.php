@@ -3,6 +3,7 @@
 namespace QIT_CLI\Commands;
 
 use QIT_CLI\App;
+use QIT_CLI\RunOutcome;
 use QIT_CLI\PreCommand\Configuration\ConfigResolver;
 use QIT_CLI\PreCommand\Extensions\ExtensionResolver;
 use QIT_CLI\PreCommand\Download\TestPackageDownloader;
@@ -72,11 +73,22 @@ abstract class QITCommand extends Command {
 			$this->input = $qit_input;
 
 			// Call doExecute with QITInput (which implements InputInterface)
-			return $this->doExecute( $qit_input, $output );
+			$exit_code = $this->doExecute( $qit_input, $output );
+
+			if ( $exit_code === Command::FAILURE || $exit_code === Command::INVALID ) {
+				App::make( RunOutcome::class )->fail();
+			}
+
+			return $exit_code;
 		} catch ( \RuntimeException | \InvalidArgumentException $e ) {
+			App::make( RunOutcome::class )->fail( $e );
 			$output->writeln( "<error>{$e->getMessage()}</error>" );
 
 			return Command::FAILURE;
+		} catch ( \Throwable $e ) {
+			App::make( RunOutcome::class )->fail( $e );
+
+			throw $e;
 		}
 	}
 

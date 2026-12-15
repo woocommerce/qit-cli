@@ -86,19 +86,30 @@ class RemoteTestRunner {
 		OutputInterface $output,
 		?string $profile_test_type = null
 	): int {
+		$outcome  = App::make( RunOutcome::class );
+		$is_group = $input->hasOption( 'group' ) && $input->getOption( 'group' );
+
+		if ( $is_group ) {
+			$outcome->stop();
+		} else {
+			$outcome->begin( true );
+		}
+
 		try {
 			$options = $this->build_options( $command, $test_type, $options_to_send, $input, $output, $profile_test_type );
 		} catch ( \InvalidArgumentException $e ) {
+			$outcome->fail( $e );
 			$output->writeln( "<error>{$e->getMessage()}</error>" );
 
 			return Command::INVALID;
 		} catch ( \RuntimeException $e ) {
+			$outcome->fail( $e );
 			$output->writeln( "<error>{$e->getMessage()}</error>" );
 
 			return $e->getCode() > 0 ? $e->getCode() : Command::FAILURE;
 		}
 
-		if ( $input->hasOption( 'group' ) && $input->getOption( 'group' ) ) {
+		if ( $is_group ) {
 			try {
 				$this->test_group->create_or_update( $options, $test_type, $output, null );
 				$output->writeln( '<info>Group item successfully added.</info>' );
@@ -122,17 +133,34 @@ class RemoteTestRunner {
 				$output->writeln( $input->getOption( 'async' ) ? 'Enqueueing test request...' : 'Starting test on QIT servers...' );
 			}
 
+			$outcome->enter( RunOutcome::STAGE_SUBMISSION );
+			$outcome->request_test_run();
+
 			$json = ( new RequestBuilder( get_manager_url() . "/wp-json/cd/v1/enqueue-{$test_type}" ) )
 				->with_method( 'POST' )
 				->with_post_body( $options )
 				->request();
 		} catch ( \Throwable $e ) {
-			$output->writeln( "<error>{$e->getMessage()}</error>" );
+			$outcome->fail( $e );
+
+			if ( $input->getOption( 'json' ) ) {
+				// The error as a string: it can be empty, or JSON of its own that would pass for the result.
+				$output->write( json_encode( $outcome->add_to( [ 'error' => $e->getMessage() ] ), JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES ) );
+			} else {
+				$output->writeln( "<error>{$e->getMessage()}</error>" );
+			}
 
 			return Command::FAILURE;
 		}
 
 		$response = json_decode( $json, true, 512, JSON_THROW_ON_ERROR );
+
+		if ( ! empty( $response['test_run_id'] ) ) {
+			$outcome->accept( $response['test_run_id'] );
+			$outcome->enter( RunOutcome::STAGE_RESULT );
+		} else {
+			$outcome->fail();
+		}
 
 		if ( $input->getOption( 'wait' ) ) {
 			$output->writeln( '<comment>Warning: The --wait flag is deprecated and will be removed in a future version.</comment>' );
@@ -143,7 +171,7 @@ class RemoteTestRunner {
 		if ( $input->getOption( 'async' ) ) {
 			if ( $input->getOption( 'json' ) ) {
 				GetCommand::decode_json_fields( $response );
-				$output->write( json_encode( $response, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES ) );
+				$output->write( json_encode( $outcome->add_to( $response ), JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES ) );
 				return Command::SUCCESS;
 			}
 
@@ -288,6 +316,7 @@ class RemoteTestRunner {
 				$zip_path = $temporary_zip;
 			}
 
+			App::make( RunOutcome::class )->enter( RunOutcome::STAGE_SUBMISSION );
 			$options['upload_id'] = $this->upload->upload_build( 'build', $options['woo_id'], $zip_path, $output );
 			$options['event']     = 'cli_development_extension_test';
 		} finally {
@@ -377,6 +406,7 @@ class RemoteTestRunner {
 
 		if ( ! $is_ci && extension_loaded( 'pcntl' ) ) {
 			pcntl_signal( SIGINT, function () use ( $test_run_id, $output ) {
+				App::make( RunOutcome::class )->fail( null, 'interrupted' );
 				$output->writeln( '' );
 				$output->writeln( '' );
 				$output->writeln( '<comment>───────────────────────────────────────</comment>' );
@@ -397,6 +427,7 @@ class RemoteTestRunner {
 				if ( $section ) {
 					$section->clear();
 				}
+				App::make( RunOutcome::class )->fail( null, 'result_timed_out' );
 				$output->writeln( '<error>Test execution timed out after ' . $timeout . ' seconds.</error>' );
 				return Command::FAILURE;
 			}
@@ -438,6 +469,13 @@ class RemoteTestRunner {
 			$exit_code = Command::FAILURE;
 		} elseif ( $last_status === 'warning' ) {
 			$exit_code = 3;
+		}
+
+		$outcome = App::make( RunOutcome::class );
+		$outcome->set_versions( $last_result['wordpress_version'] ?? null, $last_result['woocommerce_version'] ?? null, $last_result['php_version'] ?? null );
+		$outcome->set_report_available( ! empty( $last_result['test_results_manager_url'] ) );
+		if ( $exit_code === Command::FAILURE ) {
+			$outcome->tests_failed( $last_status === 'failed' ? 'tests_failed' : 'run_' . $last_status );
 		}
 
 		$this->render_completion( $input, $output, $section, $last_result, $last_status, $test_run_id, $start, $is_ci, $is_json );
@@ -561,7 +599,7 @@ class RemoteTestRunner {
 			if ( is_array( $last_result ) ) {
 				GetCommand::decode_json_fields( $last_result );
 			}
-			$output->writeln( json_encode( $last_result, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES ) );
+			$output->writeln( json_encode( App::make( RunOutcome::class )->add_to( $last_result ), JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES ) );
 			return;
 		}
 

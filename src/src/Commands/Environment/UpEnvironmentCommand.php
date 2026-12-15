@@ -13,9 +13,11 @@ use QIT_CLI\Environment\Environments\Performance\PerformanceEnvironment;
 use QIT_CLI\Environment\Environments\Performance\PerformanceEnvInfo;
 use QIT_CLI\Environment\Environments\QITEnvInfo;
 use QIT_CLI\Environment\Infra\InfraProviderFactory;
+use QIT_CLI\Exceptions\InvalidTestPackageException;
 use QIT_CLI\PreCommand\Configuration\CliConfigParser;
 use QIT_CLI\PreCommand\Configuration\ConfigMerger;
 use QIT_CLI\QITInput;
+use QIT_CLI\RunOutcome;
 use QIT_CLI\Tunnel\TunnelRunner;
 use Symfony\Component\Console\Command\Command;
 use Symfony\Component\Console\Input\InputInterface;
@@ -528,7 +530,7 @@ class UpEnvironmentCommand extends QITCommand {
 							}
 						} else {
 							// Remote package failed to download - fail fast
-							throw new \RuntimeException( "Failed to download test package '{$package_ref}': " . $e->getMessage() );
+							throw $this->package_failure( "Failed to download test package '{$package_ref}': " . $e->getMessage(), $e );
 						}
 					}
 				}
@@ -648,12 +650,14 @@ class UpEnvironmentCommand extends QITCommand {
 				} catch ( \Exception $e ) {
 					// If it's a security error (invalid secrets format), we should fail immediately
 					if ( strpos( $e->getMessage(), 'Invalid secrets format' ) !== false ) {
-						throw $e;  // Re-throw security errors
+						throw $this->package_failure( $e->getMessage(), $e, is_dir( $package_ref ) );  // Re-throw security errors
 					}
 
 					// Check if this is a missing version error
 					if ( strpos( $e->getMessage(), 'missing a version number' ) !== false ||
 						strpos( $e->getMessage(), 'must include a version number' ) !== false ) {
+						// Recorded here: returning a failure records one without its reason.
+						\QIT_CLI\App::make( RunOutcome::class )->fail( new InvalidTestPackageException( $e->getMessage(), 0, $e ) );
 						// For JSON output, format the error properly
 						if ( $input->getOption( 'json' ) ) {
 							$output->writeln( json_encode( [
@@ -667,7 +671,8 @@ class UpEnvironmentCommand extends QITCommand {
 					}
 
 					// Fail fast for test package errors - no point continuing if packages are missing
-					throw new \RuntimeException( "Failed to prepare test package '{$package_ref}': " . $e->getMessage() );
+					// Everything that can fail for a local package is in its qit-test.json.
+					throw $this->package_failure( "Failed to prepare test package '{$package_ref}': " . $e->getMessage(), $e, is_dir( $package_ref ) );
 				}
 			}
 		}
@@ -852,6 +857,18 @@ class UpEnvironmentCommand extends QITCommand {
 	/*******************************************************************
 	 * Helpers
 	 ******************************************************************/
+
+	/**
+	 * A test package could not be prepared. Unless the package is known not to be valid,
+	 * the cause decides how the run reports it.
+	 *
+	 * @param string     $message What to report.
+	 * @param \Exception $e       Why the package could not be prepared.
+	 * @param bool       $invalid Whether the package is known not to be valid.
+	 */
+	private function package_failure( string $message, \Exception $e, bool $invalid = false ): \RuntimeException {
+		return $invalid ? new InvalidTestPackageException( $message, 0, $e ) : new \RuntimeException( $message, 0, $e );
+	}
 
 	/**
 	 * Get the appropriate environment instance based on the environment type.

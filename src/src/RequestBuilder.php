@@ -10,6 +10,9 @@ use Symfony\Component\Filesystem\Filesystem;
 use Symfony\Component\Console\Output\OutputInterface;
 
 class RequestBuilder {
+	/** Fields that carry a test report, which -vv must not print. */
+	private const REPORT_FIELDS = [ 'chunk', 'debug_log', 'ctrf_json', 'test_result_json', 'test_result_json_original', 'cd_performance_results' ];
+
 	/** @var string $url */
 	protected $url;
 
@@ -213,6 +216,10 @@ class RequestBuilder {
 				throw new \LogicException( 'No mock found for ' . $this->url );
 			}
 
+			if ( $mocked instanceof \Throwable ) {
+				throw $mocked;
+			}
+
 			// Convert error strings to exceptions
 			if ( is_string( $mocked ) && strpos( $mocked, 'exception: ' ) === 0 ) {
 				$error_message = substr( $mocked, strlen( 'exception: ' ) );
@@ -354,23 +361,12 @@ class RequestBuilder {
 		curl_setopt_array( $curl, $curl_parameters );
 
 		if ( App::make( Output::class )->isVeryVerbose() ) {
-			$request_in_logs = $this->to_array();
-
-			/*
-			 * Remove some sensitive data from external request logs just to protect the user from itself
-			 * in case it's running on verbose mode in CI.
-			 */
-			foreach ( [ 'app_pass', 'partner_app_pass', 'manager_secret' ] as $protected_key ) {
-				if ( ! empty( $request_in_logs['post_body'][ $protected_key ] ) ) {
-					$request_in_logs['post_body'][ $protected_key ] = '***';
-				}
-			}
-
-			App::make( Output::class )->writeln( sprintf( '[QIT DEBUG] Running external request (%s): %s', gmdate( 'y-m-d H:i:s' ), json_encode( $request_in_logs, JSON_PRETTY_PRINT ) ) );
+			App::make( Output::class )->writeln( sprintf( '[QIT DEBUG] Running external request (%s): %s', gmdate( 'y-m-d H:i:s' ), json_encode( $this->to_log_array(), JSON_PRETTY_PRINT ) ) );
 		}
 
 		$result     = curl_exec( $curl );
 		$curl_error = curl_error( $curl );
+		$curl_errno = curl_errno( $curl );
 
 		// Extract header size and separate headers from body.
 		$header_size = curl_getinfo( $curl, CURLINFO_HEADER_SIZE );
@@ -378,6 +374,7 @@ class RequestBuilder {
 		$body        = substr( $result, $header_size );
 
 		$response_status_code = curl_getinfo( $curl, CURLINFO_HTTP_CODE );
+		$redirects            = (int) curl_getinfo( $curl, CURLINFO_REDIRECT_COUNT );
 
 		if ( ! in_array( $response_status_code, $this->expected_status_codes, true ) ) {
 			if ( $proxied && $result === false ) {
@@ -417,15 +414,20 @@ class RequestBuilder {
 				}
 			}
 
+			App::make( RunOutcome::class )->note_network_failure( $error_message, $response_status_code );
+
 			if ( App::make( OutputInterface::class )->isVerbose() ) {
-				throw new NetworkErrorException(
+				throw NetworkErrorException::from_response(
 					sprintf( '%s (Status code: %s, Expected: %s, Request URL: %s)',
 						$error_message,
 						$response_status_code,
 						implode( ', ', $this->expected_status_codes ),
 						$this->url
 					),
-					$response_status_code
+					$response_status_code,
+					$curl_errno,
+					$response_status_code,
+					$redirects
 				);
 			} else {
 				$json_decoded = json_decode( $body, true );
@@ -438,7 +440,7 @@ class RequestBuilder {
 				) {
 					return $body;
 				}
-				throw new NetworkErrorException( $error_message );
+				throw NetworkErrorException::from_response( $error_message, $response_status_code, $curl_errno, 0, $redirects );
 			}
 		}
 
@@ -471,12 +473,15 @@ class RequestBuilder {
 		// In the same directory, so that moving it to $file_path is atomic.
 		$partial_file = self::make_temporary_path( $file_path, 'part' );
 		$retries      = 0;
+		$response     = null;
 
 		try {
 			while ( true ) {
 				// Apply rate limiting for downloads
 				self::apply_rate_limit( $url );
 
+				// An attempt that fails without a response must not report the status of the one before.
+				$response = null;
 				$response = static::attempt_download( $url, $partial_file );
 				$delay    = self::download_retry_delay( $response['status'], $response['headers'], $retries );
 
@@ -506,6 +511,10 @@ class RequestBuilder {
 			if ( ! @rename( $partial_file, $file_path ) ) { // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
 				throw new \RuntimeException( 'Could not move the downloaded file to: ' . $file_path );
 			}
+		} catch ( \RuntimeException $e ) {
+			App::make( RunOutcome::class )->note_network_failure( $e->getMessage(), $response['status'] ?? null, true );
+
+			throw $e;
 		} finally {
 			self::delete_download_file( $partial_file );
 		}
@@ -934,6 +943,35 @@ class RequestBuilder {
 			'curl_opts'             => $this->curl_opts,
 			'expected_status_codes' => $this->expected_status_codes,
 		];
+	}
+
+	/**
+	 * The request as -vv prints it.
+	 *
+	 * Remove sensitive data from external request logs, to protect the user from themselves
+	 * when running in verbose mode in CI.
+	 *
+	 * @return array<string,mixed>
+	 */
+	public function to_log_array(): array {
+		$request_in_logs = $this->to_array();
+
+		if ( is_array( $request_in_logs['post_body'] ) ) {
+			foreach ( [ 'app_pass', 'partner_app_pass', 'manager_secret' ] as $protected_key ) {
+				if ( ! empty( $request_in_logs['post_body'][ $protected_key ] ) ) {
+					$request_in_logs['post_body'][ $protected_key ] = '***';
+				}
+			}
+
+			// Test reports, and anything long enough to be one: encoded, but easily decoded.
+			foreach ( $request_in_logs['post_body'] as $key => $value ) {
+				if ( is_string( $value ) && ( in_array( $key, self::REPORT_FIELDS, true ) || strlen( $value ) > 1024 ) ) {
+					$request_in_logs['post_body'][ $key ] = sprintf( '[%d bytes hidden]', strlen( $value ) );
+				}
+			}
+		}
+
+		return $request_in_logs;
 	}
 
 	private function handle_file_mock(): string {

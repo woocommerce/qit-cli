@@ -12,6 +12,7 @@ use QIT_CLI\PreCommand\Extensions\EntrypointDetector;
 use QIT_CLI\PreCommand\Extensions\ExtensionCacheManager;
 use QIT_CLI\PreCommand\Objects\Extension;
 use QIT_CLI\RequestBuilder;
+use QIT_CLI\RunOutcome;
 use QIT_CLI\Validation\ArtifactValidator;
 use QIT_CLI\Zipper;
 use Symfony\Component\Console\Output\BufferedOutput;
@@ -109,6 +110,36 @@ class RequestBuilderDownloadRetryTest extends QITTestCase {
 			'503' => [ 503 ],
 			'504' => [ 504 ],
 		];
+	}
+
+	public function test_a_timeout_after_a_gateway_error_is_not_reported_as_that_error(): void {
+		$builder = new class extends RequestBuilder {
+			/** @var int */
+			public static $attempts = 0;
+
+			protected static function attempt_download( string $url, string $file_path ): array {
+				if ( ++self::$attempts === 1 ) {
+					return [ 'status' => 503, 'headers' => '', 'effective_url' => null ];
+				}
+
+				throw new \RuntimeException( 'Operation timed out after 60001 milliseconds' );
+			}
+
+			protected static function wait_before_download_retry( int $seconds ): void {
+			}
+		};
+		$outcome = App::make( RunOutcome::class );
+		$outcome->begin( false );
+
+		try {
+			$builder::download_file( 'https://example.com/example.zip', $this->target(), 'plugin example' );
+			$this->fail( 'The download timed out.' );
+		} catch ( \RuntimeException $e ) {
+			$outcome->fail( $e );
+		}
+
+		$this->assertSame( 2, $builder::$attempts );
+		$this->assertSame( [ 'download', 'download_failed', null ], [ $outcome->to_array()['stage'], $outcome->to_array()['error_code'], $outcome->to_array()['http_status'] ] );
 	}
 
 	public function test_a_persistent_gateway_error_stops_after_three_retries(): void {
