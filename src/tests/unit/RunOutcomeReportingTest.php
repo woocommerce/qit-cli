@@ -52,6 +52,9 @@ class RunOutcomeReportingTest extends QITTestCase {
 	/** @var string|null The link the summary was given to show. */
 	private $report_link;
 
+	/** @var callable|null What happens while the tests run, before their result is returned. */
+	private $tests_run;
+
 	public function setUp(): void {
 		parent::setUp();
 
@@ -339,6 +342,30 @@ class RunOutcomeReportingTest extends QITTestCase {
 		$this->assertIsArray( $result, $display );
 		$this->assertSame( 42, $result['test_run_id'] );
 		$this->assertSame( $run['outcome'], $result['outcome'] );
+	}
+
+	/**
+	 * Stands in for runTestPackages, which needs Docker: PackagePhaseRunnerTest covers the note of the failed setup.
+	 * A failed setup is caught and its package counted as failed. A failed globalSetup is thrown.
+	 *
+	 * @testWith ["setup", 1, "test_setup_failed"]
+	 *           ["globalSetup", 1, "test_setup_failed"]
+	 *           ["setup", 3, "tests_not_completed"]
+	 */
+	public function test_a_test_package_that_failed_to_set_up( string $phase, int $tests, string $error_code ): void {
+		$this->tests_run = static function () use ( $phase ): void {
+			$error = new \RuntimeException( 'Host command failed: exit 7' );
+			App::make( RunOutcome::class )->note_setup_failure( $error );
+			if ( $phase === 'globalSetup' ) {
+				throw $error;
+			}
+			App::make( RunOutcome::class )->note_package_failure( $error );
+		};
+
+		[ $exit_code, $run ] = $this->run_command( null, $tests );
+
+		$this->assertSame( $phase === 'globalSetup' ? Command::FAILURE : $tests, $exit_code );
+		$this->assert_outcome( $run, 'tests', $error_code, null, 'unsafe' );
 	}
 
 	public function test_the_run_id_is_shown_while_the_report_link_is_hidden(): void {
@@ -769,6 +796,7 @@ echo json_encode( [ $outcome->to_array(), $wrapped->to_array() ] );
 		$command = App::make( OutcomeRunWooE2ETestCommand::class );
 
 		$command->tests_result = [ $tests, $orchestrator, $has_directory ? $this->artifacts_dir : '' ];
+		$command->tests_run    = $this->tests_run;
 		$command->setApplication( $GLOBALS['qit_application'] );
 
 		$tester    = new CommandTester( $command );
@@ -804,7 +832,14 @@ class OutcomeRunWooE2ETestCommand extends RunWooE2ETestCommand {
 	/** @var array{int, PackageOrchestrator, string} */
 	public $tests_result;
 
+	/** @var callable|null What happens while the tests run. */
+	public $tests_run;
+
 	protected function runTestPackages( E2EEnvInfo $env_info, array $test_packages, SymfonyStyle $io, array $passthrough_args = [], array $parsed_env_vars = [], array $passthrough_targets = [] ): array {
+		if ( $this->tests_run !== null ) {
+			( $this->tests_run )();
+		}
+
 		return $this->tests_result;
 	}
 }

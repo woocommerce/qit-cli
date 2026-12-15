@@ -6,6 +6,7 @@ use QIT_CLI\Environment\Environments\EnvInfo;
 use QIT_CLI\Environment\Environments\E2E\E2EEnvInfo;
 use QIT_CLI\PreCommand\Configuration\Parser\TestPackageManifestParser;
 use QIT_CLI\PreCommand\Objects\TestPackageManifest;
+use QIT_CLI\RunOutcome;
 use Symfony\Component\Console\Output\OutputInterface;
 use Symfony\Component\Process\Process;
 
@@ -766,6 +767,11 @@ class PackagePhaseRunner {
 						'stderr'    => $e->getMessage(),
 					];
 					$this->generate_individual_bash_script_ctrf( $package_id, $package_path, $manifest, $phase, $failed_execution, $artifacts_dir );
+				}
+
+				// Tells a failed harness apart from failed assertions.
+				if ( $phase === 'globalSetup' || $phase === 'setup' ) {
+					App::make( RunOutcome::class )->note_setup_failure( $e );
 				}
 				throw $e;
 			}

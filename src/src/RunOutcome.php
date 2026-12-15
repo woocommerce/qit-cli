@@ -70,6 +70,12 @@ class RunOutcome {
 	/** @var array<string,mixed> */
 	private $details = [];
 
+	/** @var array<int,\Throwable> The errors of globalSetup or setup commands that failed. */
+	private $setup_errors = [];
+
+	/** @var bool Whether a test package failed for another reason than its setup. */
+	private $package_failed = false;
+
 	/** Start recording a test run. */
 	public function begin( bool $remote = false ): void {
 		$this->active           = true;
@@ -84,6 +90,8 @@ class RunOutcome {
 		$this->report_available = false;
 		$this->versions         = [];
 		$this->network_failures = [];
+		$this->setup_errors     = [];
+		$this->package_failed   = false;
 	}
 
 	/** Forget the recording. The command turned out not to run a test. */
@@ -137,9 +145,27 @@ class RunOutcome {
 		$this->report_available = $available;
 	}
 
-	/** The tests ran and did not pass. */
-	public function tests_failed( string $error_code = 'tests_failed' ): void {
-		$this->record( self::STAGE_TESTS, $error_code, null );
+	/** A test package's globalSetup or setup command failed with this error, so its tests did not run. */
+	public function note_setup_failure( \Throwable $error ): void {
+		$this->setup_errors[] = $error;
+	}
+
+	/** A test package failed with this error, and the run went on to the next package. */
+	public function note_package_failure( \Throwable $error ): void {
+		if ( ! $this->is_setup_error( $error ) ) {
+			$this->package_failed = true;
+		}
+	}
+
+	/**
+	 * The tests ran and did not pass.
+	 *
+	 * @param string|null $error_code Null for tests run on this machine: they failed to set up if every package that failed did.
+	 */
+	public function tests_failed( ?string $error_code = null ): void {
+		$setup_only = $this->setup_errors !== [] && ! $this->package_failed;
+
+		$this->record( self::STAGE_TESTS, $error_code ?? ( $setup_only ? 'test_setup_failed' : 'tests_failed' ), null );
 	}
 
 	/**
@@ -189,7 +215,7 @@ class RunOutcome {
 			self::STAGE_CONFIGURATION => 'invalid_configuration',
 			self::STAGE_ENVIRONMENT   => 'environment_failed',
 			self::STAGE_SUBMISSION    => 'submission_not_sent',
-			self::STAGE_TESTS         => 'tests_not_completed',
+			self::STAGE_TESTS         => $this->is_setup_error( $error ) ? 'test_setup_failed' : 'tests_not_completed',
 			self::STAGE_RESULT        => 'result_not_saved',
 		];
 
@@ -264,6 +290,17 @@ class RunOutcome {
 		$result['outcome'] = $this->to_array();
 
 		return $result + $this->details;
+	}
+
+	/** Whether the error, or one it wraps, is from a failed globalSetup or setup command. */
+	private function is_setup_error( ?\Throwable $error ): bool {
+		for ( ; $error !== null; $error = $error->getPrevious() ) {
+			if ( in_array( $error, $this->setup_errors, true ) ) {
+				return true;
+			}
+		}
+
+		return false;
 	}
 
 	private function rerun_safety(): ?string {

@@ -147,6 +147,87 @@ class RunOutcomeTest extends TestCase {
 		];
 	}
 
+	/**
+	 * @dataProvider setup_failures
+	 */
+	public function test_a_failed_setup_is_told_apart_from_failed_tests( callable $run, string $expected ): void {
+		$outcome = $this->recording( 'tests' );
+		$run( $outcome, new \RuntimeException( 'Host command failed: exit 7' ) );
+
+		$this->assertSame( [ 'tests', $expected ], [ $outcome->to_array()['stage'], $outcome->to_array()['error_code'] ] );
+	}
+
+	/** @return array<string, array{callable, string}> */
+	public function setup_failures(): array {
+		$setup_failed = static function ( RunOutcome $outcome, \Throwable $setup ): void {
+			$outcome->note_setup_failure( $setup );
+			$outcome->note_package_failure( $setup );
+		};
+
+		return [
+			'only a setup failed'                     => [
+				static function ( RunOutcome $outcome, \Throwable $setup ) use ( $setup_failed ): void {
+					$setup_failed( $outcome, $setup );
+					$outcome->tests_failed();
+				},
+				'test_setup_failed',
+			],
+			'a setup and the tests of another failed' => [
+				static function ( RunOutcome $outcome, \Throwable $setup ) use ( $setup_failed ): void {
+					$setup_failed( $outcome, $setup );
+					$outcome->note_package_failure( new \RuntimeException( '3 tests failed' ) );
+					$outcome->tests_failed();
+				},
+				'tests_failed',
+			],
+			'only tests failed'                       => [
+				static function ( RunOutcome $outcome ): void {
+					$outcome->note_package_failure( new \RuntimeException( '3 tests failed' ) );
+					$outcome->tests_failed();
+				},
+				'tests_failed',
+			],
+			'a globalSetup error is thrown'           => [
+				static function ( RunOutcome $outcome, \Throwable $setup ): void {
+					$outcome->note_setup_failure( $setup );
+					$outcome->fail( new \RuntimeException( 'Could not run the tests', 0, $setup ) );
+				},
+				'test_setup_failed',
+			],
+			'the site was not restored after a setup' => [
+				static function ( RunOutcome $outcome, \Throwable $setup ) use ( $setup_failed ): void {
+					$setup_failed( $outcome, $setup );
+					$outcome->fail();
+				},
+				'tests_not_completed',
+			],
+			'another error after a setup'             => [
+				static function ( RunOutcome $outcome, \Throwable $setup ) use ( $setup_failed ): void {
+					$setup_failed( $outcome, $setup );
+					$outcome->fail( new \RuntimeException( 'Manifest not loaded' ) );
+				},
+				'tests_not_completed',
+			],
+			'QIT gave its own code'                   => [
+				static function ( RunOutcome $outcome, \Throwable $setup ) use ( $setup_failed ): void {
+					$setup_failed( $outcome, $setup );
+					$outcome->tests_failed( 'run_cancelled' );
+				},
+				'run_cancelled',
+			],
+		];
+	}
+
+	public function test_a_failed_setup_is_forgotten_by_the_next_run(): void {
+		$outcome = $this->recording( 'tests' );
+		$outcome->note_setup_failure( new \RuntimeException( 'x' ) );
+		$outcome->begin();
+		$outcome->enter( 'tests' );
+		$outcome->tests_failed();
+
+		$this->assertSame( 'tests_failed', $outcome->to_array()['error_code'] );
+	}
+
 	public function test_a_more_specific_code_is_kept(): void {
 		$outcome = $this->recording( RunOutcome::STAGE_RESULT );
 		$outcome->accept( 42 );

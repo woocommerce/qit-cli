@@ -1901,6 +1901,7 @@ class RunE2ECommand extends QITCommand {
 
 					// Track the failed package using its display name
 					$failed_packages[] = $package_display_names[ $pkg_id ] ?? $pkg_id;
+					App::make( RunOutcome::class )->note_package_failure( $e );
 
 					// End package with failure status
 					$orchestrator->package_end();
