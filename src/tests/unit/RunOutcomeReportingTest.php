@@ -495,7 +495,8 @@ fwrite( $main, "Performance tests passed." );
 	 */
 	public function test_real_answers_to_a_submission( string $path, bool $verbose, string $code, ?int $status, string $retry ): void {
 		$server = $this->artifacts_dir . '/server.php';
-		file_put_contents( $server, '<?php http_response_code( (int) ltrim( $_SERVER["REQUEST_URI"], "/" ) ); echo "{\"message\":\"Answer\"}";' );
+		// "307-403" redirects to "403" on another server; port 1 has none.
+		file_put_contents( $server, '<?php [ $code, $next ] = array_pad( explode( "-", ltrim( $_SERVER["REQUEST_URI"], "/" ), 2 ), 2, null ); if ( $next !== null ) { header( "Location: " . ( $next === "nowhere" ? "http://127.0.0.1:1/" : "http://" . $_SERVER["HTTP_HOST"] . "/" . $next ) ); } http_response_code( (int) $code ); echo "{\"message\":\"Answer\"}";' );
 		$socket = stream_socket_server( 'tcp://127.0.0.1:0' );
 		$host   = stream_socket_get_name( $socket, false );
 		fclose( $socket );
@@ -556,6 +557,10 @@ echo json_encode( [ $outcome->to_array(), $wrapped->to_array() ] );
 			'rejected, verbose' => [ '403', true, 'submission_rejected', 403, 'safe' ],
 			'gateway timeout'   => [ '504', false, 'submission_unconfirmed', 504, 'unconfirmed' ],
 			'nobody listens'    => [ '', false, 'submission_not_sent', null, 'safe' ],
+			// The server that redirected got the submission.
+			'redirected to nobody'   => [ '307-nowhere', false, 'submission_unconfirmed', null, 'unconfirmed' ],
+			'redirected, then turned down' => [ '307-403', false, 'submission_unconfirmed', 403, 'unconfirmed' ],
+			'redirected, verbose'    => [ '308-nowhere', true, 'submission_unconfirmed', null, 'unconfirmed' ],
 		];
 	}
 

@@ -272,6 +272,14 @@ class RunOutcome {
 
 	/** The request to create a test run went out, but no test run came back. */
 	private function fail_submission( ?\Throwable $error, ?int $status, ?string $error_code ): void {
+		// Whatever the next server answered, the one that redirected may have created the test run.
+		if ( $error instanceof NetworkErrorException && $error->was_redirected() ) {
+			$this->unconfirmed = true;
+			$this->record( self::STAGE_SUBMISSION, 'submission_unconfirmed', $status );
+
+			return;
+		}
+
 		if ( $status !== null && $status < 500 && ! in_array( $status, self::UNCLEAR_CLIENT_ERRORS, true ) ) {
 			$this->record( self::STAGE_SUBMISSION, $error_code ?? 'submission_rejected', $status );
 

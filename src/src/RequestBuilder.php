@@ -383,6 +383,7 @@ class RequestBuilder {
 		$body        = substr( $result, $header_size );
 
 		$response_status_code = curl_getinfo( $curl, CURLINFO_HTTP_CODE );
+		$redirects            = (int) curl_getinfo( $curl, CURLINFO_REDIRECT_COUNT );
 
 		if ( ! in_array( $response_status_code, $this->expected_status_codes, true ) ) {
 			if ( $proxied && $result === false ) {
@@ -434,7 +435,8 @@ class RequestBuilder {
 					),
 					$response_status_code,
 					$curl_errno,
-					$response_status_code
+					$response_status_code,
+					$redirects
 				);
 			} else {
 				$json_decoded = json_decode( $body, true );
@@ -447,7 +449,7 @@ class RequestBuilder {
 				) {
 					return $body;
 				}
-				throw NetworkErrorException::from_response( $error_message, $response_status_code, $curl_errno );
+				throw NetworkErrorException::from_response( $error_message, $response_status_code, $curl_errno, 0, $redirects );
 			}
 		}
 
