@@ -545,10 +545,11 @@ exit( 1 );
 	}
 
 	/**
-	 * @testWith [true]
-	 *           [false]
+	 * @testWith [true, "Running tests..."]
+	 *           [true, ""]
+	 *           [false, "Running tests..."]
 	 */
-	public function test_ctrl_c_in_json_mode_prints_only_the_result( bool $json ): void {
+	public function test_ctrl_c_in_json_mode_prints_only_the_result( bool $json, string $before ): void {
 		if ( ! function_exists( 'pcntl_signal' ) || ! function_exists( 'posix_kill' ) ) {
 			$this->markTestSkipped( 'Needs the pcntl and posix extensions.' );
 		}
@@ -562,10 +563,14 @@ QIT_CLI\App::singleton( QIT_CLI\RunOutcome::class, $outcome );
 QIT_CLI\App::setVar( "QIT_JSON_MODE", %3$s );
 require %2$s;
 if ( %3$s ) { stream_filter_append( STDOUT, "qit_json" ); }
+// As EnvironmentRunner does with env:up, with or without --json.
+$internal = fopen( "php://temp", "w+" );
+stream_filter_append( $internal, "qit_json", STREAM_FILTER_WRITE, QIT_JSON_Filter::INTERNAL );
+fwrite( $internal, json_encode( [ "env_id" => "qitenv1" ] ) );
 $outcome->begin();
 $outcome->accept( 42 );
 $outcome->enter( "tests" );
-fwrite( STDOUT, "Running tests..." );
+fwrite( STDOUT, %4$s );
 $command  = ( new ReflectionClass( QIT_CLI\Commands\RunE2ECommand::class ) )->newInstanceWithoutConstructor();
 $register = new ReflectionMethod( QIT_CLI\Commands\RunE2ECommand::class, "handle_termination" );
 $register->setAccessible( true );
@@ -573,13 +578,14 @@ $register->invoke( $command );
 posix_kill( getmypid(), SIGINT );
 pcntl_signal_dispatch();
 fwrite( STDOUT, "The signal was not handled." );
-', var_export( dirname( __DIR__, 2 ) . '/vendor/autoload.php', true ), var_export( dirname( __DIR__, 2 ) . '/src/json-filter.php', true ), var_export( $json, true ) ) );
+', var_export( dirname( __DIR__, 2 ) . '/vendor/autoload.php', true ), var_export( dirname( __DIR__, 2 ) . '/src/json-filter.php', true ), var_export( $json, true ), var_export( $before, true ) ) );
 
 		exec( escapeshellarg( PHP_BINARY ) . ' -d error_reporting=8191 ' . escapeshellarg( $script ), $lines );
 		$stdout = implode( "\n", $lines );
 
 		if ( ! $json ) {
 			$this->assertStringContainsString( 'Test interrupted by user (Ctrl+C)', $stdout );
+			$this->assertStringNotContainsString( '"outcome"', $stdout );
 
 			return;
 		}

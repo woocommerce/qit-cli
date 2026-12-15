@@ -72,12 +72,15 @@ class QIT_JSON_Filter extends \php_user_filter {
 		// 2. We haven't seen any valid JSON output (indicating a complete failure) AND
 		// 3. The command did not get past starting an environment, or its test run failed after that.
 		// Not every command that starts an environment has a JSON result of its own.
+		// 4. Or, with --json, a run failed before it printed anything, for example on Ctrl+C: it must not end in silence.
+		// Without --json, the filter is only on env:up's own output, and the console already says what failed.
 		$outcome = \QIT_CLI\App::make( \QIT_CLI\RunOutcome::class );
-		if ( ! empty( trim( self::$non_json_buffer ) ) && ! self::$has_json_output && ( ! self::$has_internal_json || $outcome->has_failed() ) ) {
+		$output  = trim( self::$non_json_buffer );
+		if ( ! self::$has_json_output && ( $output === '' ? ( \QIT_CLI\App::getVar( 'QIT_JSON_MODE' ) && $outcome->has_failed() ) : ( ! self::$has_internal_json || $outcome->has_failed() ) ) ) {
 			// No JSON output but have non-JSON - this is likely an error
 			echo json_encode( $outcome->add_to( [
-				'error'  => 'Command failed with non-JSON output',
-				'output' => trim( self::$non_json_buffer ),
+				'error'  => $output === '' ? 'Command failed without output' : 'Command failed with non-JSON output',
+				'output' => $output,
 			] ) ) . "\n";
 		}
 
