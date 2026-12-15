@@ -178,6 +178,16 @@ class RunOutcomeTest extends TestCase {
 		$this->assertNull( $outcome->to_array()['php_version'] );
 	}
 
+	public function test_takes_missing_versions_from_the_record(): void {
+		$outcome = $this->recording( RunOutcome::STAGE_TESTS );
+		$outcome->set_versions( 'stable', '11.1.2', '8.3' );
+		$outcome->add_to( [ 'wordpress_version' => '7.2', 'woocommerce_version' => '11.0.0', 'php_version' => null ] );
+
+		// Also for what is saved after the record was read.
+		$saved = $outcome->add_to( [] )['outcome'];
+		$this->assertSame( [ '7.2', '11.1.2', '8.3' ], [ $saved['wordpress_version'], $saved['woocommerce_version'], $saved['php_version'] ] );
+	}
+
 	public function test_keeps_what_the_result_already_says(): void {
 		$outcome = $this->recording( RunOutcome::STAGE_TESTS );
 		$outcome->accept( 42 );

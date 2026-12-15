@@ -60,7 +60,7 @@ New fields and values can be added. Treat a `coverage` or `retry` value you do n
 
 The ID of the test run is in `test_run_id`, next to `outcome`, whenever it is known. Commands that test locally also print `Test run created with ID: ...` as soon as QIT has the run. Neither contains the link to the report. `report_available` says whether there is one.
 
-The versions are `null` if they are not known, for example because the environment did not start.
+The versions are `null` if they are not known, for example because the environment did not start. A run without `--json` also has no number for a version you asked for by name, such as the default `stable` WordPress.
 
 ## Test package
 

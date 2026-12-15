@@ -246,6 +246,13 @@ class RunOutcome {
 			$result['test_run_id'] = $this->test_run_id;
 		}
 
+		// An environment can know its versions by name only, such as "stable". QIT's record has the numbers.
+		foreach ( [ 'wordpress_version', 'woocommerce_version', 'php_version' ] as $name ) {
+			if ( ! isset( $this->versions[ $name ] ) && isset( $result[ $name ] ) && is_string( $result[ $name ] ) ) {
+				$this->versions[ $name ] = self::version( $result[ $name ] );
+			}
+		}
+
 		$result['outcome'] = $this->to_array();
 
 		return $result + $this->details;
