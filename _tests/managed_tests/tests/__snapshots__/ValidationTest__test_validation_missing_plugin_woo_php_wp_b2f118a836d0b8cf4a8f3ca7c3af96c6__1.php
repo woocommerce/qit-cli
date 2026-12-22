@@ -49,7 +49,7 @@
             "test_package_checksums": [],
             "test_group_id": "",
             "created_at": "2025-01-01 00:00:00",
-            "validation_policy_version": "1",
+            "validation_policy_version": "2",
             "test_result_json_extracted": "{EXTRACTED}"
         },
         {
@@ -60,7 +60,6 @@
                     "Tested up to": false,
                     "WC requires at least": false,
                     "WC tested up to": false,
-                    "Woo": false,
                     "License": false
                 },
                 "features": {
