@@ -308,8 +308,63 @@ class RunOutcomeReportingTest extends QITTestCase {
 	/**
 	 * @dataProvider suts_sharing_a_slug
 	 */
-	public function test_the_product_it_was_given_is_the_one_it_reports( string $sut, int $expected ): void {
-		// The Manager lists the newest record first, and slugs are not unique: 20002 is a later record for the same slug.
+	public function test_the_product_it_was_given_is_the_one_it_reports( string $sut, bool $with_code, int $expected ): void {
+		$this->add_a_newer_extension_with_the_same_slug();
+
+		$started = $this->started_requests( function () use ( $sut, $with_code ): void {
+			$this->run_command( null, Command::SUCCESS, [ 'sut' => $sut ] + ( $with_code ? [ '--zip' => $this->artifacts_dir ] : [] ) );
+		} );
+
+		$this->assertCount( 1, $started );
+		$this->assertSame( $expected, $started[0]['post_body']['woo_id'] );
+	}
+
+	/** @return array<string, array{string, bool, int}> */
+	public function suts_sharing_a_slug(): array {
+		return [
+			// The form the CI runner uses. The run was created for this product, so no other ID will do.
+			'the older record, by ID' => [ '10001', true, 10001 ],
+			'the newer record, by ID' => [ '20002', true, 20002 ],
+			// A slug cannot say which record is meant, so it still means the first one listed.
+			'by slug'                 => [ 'wccom-plugin-1', false, 20002 ],
+		];
+	}
+
+	/**
+	 * @dataProvider ids_sharing_a_slug
+	 */
+	public function test_an_id_whose_slug_is_shared_needs_its_code( string $sut ): void {
+		$this->add_a_newer_extension_with_the_same_slug();
+
+		$started = $this->started_requests( function () use ( $sut, &$exit_code, &$display ): void {
+			[ $exit_code, , $display ] = $this->run_command( null, Command::SUCCESS, [ 'sut' => $sut ] );
+		} );
+
+		// The download is asked for by slug, so the code tested could be the other product's.
+		$this->assertSame( Command::INVALID, $exit_code );
+		$this->assertStringContainsString( 'shares the slug "wccom-plugin-1"', $display );
+		$this->assertSame( [], $started );
+	}
+
+	/** @return array<string, array{string}> */
+	public function ids_sharing_a_slug(): array {
+		return [
+			'the older record' => [ '10001' ],
+			// Nothing says the Manager picks the same record for a slug as the CLI does.
+			'the newer record' => [ '20002' ],
+		];
+	}
+
+	public function test_an_id_with_a_slug_of_its_own_needs_no_code(): void {
+		$started = $this->started_requests( function (): void {
+			$this->run_command( null, Command::SUCCESS, [ 'sut' => '10001' ] );
+		} );
+
+		$this->assertSame( 10001, $started[0]['post_body']['woo_id'] );
+	}
+
+	/** The Manager lists the newest record first, and slugs are not unique. */
+	private function add_a_newer_extension_with_the_same_slug(): void {
 		$cache      = App::make( Cache::class );
 		$key        = App::make( ManagerSync::class )->get_cache_key_for( 'extensions' );
 		$sync       = $cache->get( $key );
@@ -317,28 +372,23 @@ class RunOutcomeReportingTest extends QITTestCase {
 		array_unshift( $extensions, [ 'id' => 20002, 'slug' => 'wccom-plugin-1', 'type' => 'plugin' ] );
 		$sync['extensions'] = $extensions;
 		$cache->set( $key, $sync, 60 );
-		App::setVar( 'mocked_requests', [] );
-
-		$this->run_command( null, Command::SUCCESS, [ 'sut' => $sut ] );
-
-		$started = array_values( array_filter( App::getVar( 'mocked_requests' ), static function ( array $request ): bool {
-			return $request['url'] === get_manager_url() . self::STARTED;
-		} ) );
-		App::setVar( 'mocked_requests', null );
-
-		$this->assertCount( 1, $started );
-		$this->assertSame( $expected, $started[0]['post_body']['woo_id'] );
 	}
 
-	/** @return array<string, array{string, int}> */
-	public function suts_sharing_a_slug(): array {
-		return [
-			// The form the CI runner uses. The run was created for this product, so no other ID will do.
-			'the older record, by ID' => [ '10001', 10001 ],
-			'the newer record, by ID' => [ '20002', 20002 ],
-			// A slug cannot say which record is meant, so it still means the first one listed.
-			'by slug'                 => [ 'wccom-plugin-1', 20002 ],
-		];
+	/**
+	 * @return array<int, array<string, mixed>> What the Manager was told had started while this ran.
+	 */
+	private function started_requests( callable $run ): array {
+		App::setVar( 'mocked_requests', [] );
+
+		try {
+			$run();
+
+			return array_values( array_filter( App::getVar( 'mocked_requests' ), static function ( array $request ): bool {
+				return $request['url'] === get_manager_url() . self::STARTED;
+			} ) );
+		} finally {
+			App::setVar( 'mocked_requests', null );
+		}
 	}
 
 	public function test_a_rejected_submission(): void {
