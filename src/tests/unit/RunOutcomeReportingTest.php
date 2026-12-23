@@ -305,6 +305,42 @@ class RunOutcomeReportingTest extends QITTestCase {
 		$this->assertFalse( $existed );
 	}
 
+	/**
+	 * @dataProvider suts_sharing_a_slug
+	 */
+	public function test_the_product_it_was_given_is_the_one_it_reports( string $sut, int $expected ): void {
+		// The Manager lists the newest record first, and slugs are not unique: 20002 is a later record for the same slug.
+		$cache      = App::make( Cache::class );
+		$key        = App::make( ManagerSync::class )->get_cache_key_for( 'extensions' );
+		$sync       = $cache->get( $key );
+		$extensions = $sync['extensions'];
+		array_unshift( $extensions, [ 'id' => 20002, 'slug' => 'wccom-plugin-1', 'type' => 'plugin' ] );
+		$sync['extensions'] = $extensions;
+		$cache->set( $key, $sync, 60 );
+		App::setVar( 'mocked_requests', [] );
+
+		$this->run_command( null, Command::SUCCESS, [ 'sut' => $sut ] );
+
+		$started = array_values( array_filter( App::getVar( 'mocked_requests' ), static function ( array $request ): bool {
+			return $request['url'] === get_manager_url() . self::STARTED;
+		} ) );
+		App::setVar( 'mocked_requests', null );
+
+		$this->assertCount( 1, $started );
+		$this->assertSame( $expected, $started[0]['post_body']['woo_id'] );
+	}
+
+	/** @return array<string, array{string, int}> */
+	public function suts_sharing_a_slug(): array {
+		return [
+			// The form the CI runner uses. The run was created for this product, so no other ID will do.
+			'the older record, by ID' => [ '10001', 10001 ],
+			'the newer record, by ID' => [ '20002', 20002 ],
+			// A slug cannot say which record is meant, so it still means the first one listed.
+			'by slug'                 => [ 'wccom-plugin-1', 20002 ],
+		];
+	}
+
 	public function test_a_rejected_submission(): void {
 		App::setVar( 'mock_' . get_manager_url() . self::STARTED, NetworkErrorException::from_response( 'Not allowed', 403, 0 ) );
 
@@ -800,7 +836,7 @@ echo json_encode( [ $outcome->to_array(), $wrapped->to_array() ] );
 		$command->setApplication( $GLOBALS['qit_application'] );
 
 		$tester    = new CommandTester( $command );
-		$exit_code = $tester->execute( [ 'sut' => 'wccom-plugin-1', '--woocommerce_version' => '11.1.2' ] + $options );
+		$exit_code = $tester->execute( $options + [ 'sut' => 'wccom-plugin-1', '--woocommerce_version' => '11.1.2' ] );
 
 		return [ $exit_code, $this->last_run(), $tester->getDisplay() ];
 	}

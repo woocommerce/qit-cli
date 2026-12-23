@@ -557,7 +557,12 @@ class RunE2ECommand extends QITCommand {
 		$outcome->enter( RunOutcome::STAGE_SUBMISSION );
 		$test_run_id = null;
 		if ( isset( $env_info->sut['slug'] ) ) {
-			$woo_extension_id    = $this->woo_extensions_list->get_woo_extension_id_by_slug( $env_info->sut['slug'] );
+			/*
+			 * The ID resolved from the command's argument. Looking it up again from the slug
+			 * would report another product when two share that slug, and the Manager cancels
+			 * a run reported under the wrong ID.
+			 */
+			$woo_extension_id    = (int) $env_info->sut['id'];
 			$woocommerce_version = $env_info->woocommerce_version;
 			$notify              = $input->getOption( 'notify' ) ?? false;
 
