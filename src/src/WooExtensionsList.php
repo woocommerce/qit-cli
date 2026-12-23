@@ -63,6 +63,21 @@ class WooExtensionsList {
 		throw new \UnexpectedValueException( "Could not find Woo Extension with slug $woo_extension_slug." );
 	}
 
+	/**
+	 * Whether more than one extension has this slug, in which case the slug does not say which one is meant.
+	 */
+	public function is_slug_shared( string $woo_extension_slug ): bool {
+		$found = 0;
+
+		foreach ( $this->get_woo_extension_list() as $e ) {
+			if ( $e['slug'] === $woo_extension_slug ) {
+				++$found;
+			}
+		}
+
+		return $found > 1;
+	}
+
 	public function get_woo_extension_slug_by_id( int $woo_extension_id ): string {
 		$extensions = $this->get_woo_extension_list();
 

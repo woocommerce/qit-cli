@@ -299,6 +299,21 @@ class RunE2ECommand extends QITCommand {
 				if ( is_numeric( $sut_slug ) ) {
 					$sut_id   = (int) $sut_slug;
 					$sut_slug = $this->woo_extensions_list->get_woo_extension_slug_by_id( $sut_id );
+
+					/*
+					 * Downloads are requested by slug, so for a slug that several products share
+					 * QIT cannot ask for this product's code. Testing whichever one the slug
+					 * finds would report its results under the ID that was given.
+					 */
+					if ( ! $input->getOption( 'zip' ) && ! $input->getOption( 'source' ) && $this->woo_extensions_list->is_slug_shared( $sut_slug ) ) {
+						$output->writeln( sprintf(
+							'<error>Extension %d shares the slug "%s" with another extension, so QIT cannot tell which one to download. Provide its code with --zip.</error>',
+							$sut_id,
+							$sut_slug
+						) );
+
+						return Command::INVALID;
+					}
 				} else {
 					$sut_id = $this->woo_extensions_list->get_woo_extension_id_by_slug( $sut_slug );
 				}
@@ -557,7 +572,12 @@ class RunE2ECommand extends QITCommand {
 		$outcome->enter( RunOutcome::STAGE_SUBMISSION );
 		$test_run_id = null;
 		if ( isset( $env_info->sut['slug'] ) ) {
-			$woo_extension_id    = $this->woo_extensions_list->get_woo_extension_id_by_slug( $env_info->sut['slug'] );
+			/*
+			 * The ID resolved from the command's argument. Looking it up again from the slug
+			 * would report another product when two share that slug, and the Manager cancels
+			 * a run reported under the wrong ID.
+			 */
+			$woo_extension_id    = (int) $env_info->sut['id'];
 			$woocommerce_version = $env_info->woocommerce_version;
 			$notify              = $input->getOption( 'notify' ) ?? false;
 
