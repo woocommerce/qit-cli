@@ -3484,6 +3484,7 @@
                         "totals": {
                             "errors": 0,
                             "warnings": 2,
+                            "info": 0,
                             "fixable": 0
                         },
                         "files": {

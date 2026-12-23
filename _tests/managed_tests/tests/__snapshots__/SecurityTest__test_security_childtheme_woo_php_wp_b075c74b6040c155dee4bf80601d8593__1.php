@@ -124,6 +124,7 @@
                         "totals": {
                             "errors": 2,
                             "warnings": 0,
+                            "info": 0,
                             "fixable": 0
                         },
                         "files": {
